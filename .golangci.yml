@@ -1,0 +1,48 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    # baseline
+    - errcheck
+    - govet
+    - staticcheck
+    - ineffassign
+    - unused
+    # bugs that matter for a harness that runs model-chosen tool calls
+    - errorlint
+    - bodyclose
+    - noctx
+    - nilerr
+    - gosec
+    - misspell
+    - nolintlint
+  settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        # `if err := f(); err != nil` inside a function that already has err is
+        # idiomatic Go; flagging it is noise, not a bug.
+        - shadow
+  exclusions:
+    rules:
+      # Tests build fixtures with fixed permissions and paths under t.TempDir().
+      - path: _test\.go
+        linters:
+          - gosec
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/ragnor-rs/angreal
