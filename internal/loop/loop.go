@@ -19,6 +19,10 @@ import (
 // Limits.MaxSteps round trips.
 var ErrStepLimit = errors.New("step limit reached before the model answered")
 
+// ErrAudit is returned when a tool call could not be written to the audit
+// log. The turn ends there, so nothing runs unlogged.
+var ErrAudit = errors.New("audit log write failed")
+
 // Confirmer asks the user whether a tool call may run.
 type Confirmer interface {
 	Confirm(ctx context.Context, tool string, args json.RawMessage, preview string) (bool, error)
@@ -77,13 +81,23 @@ func (a *Agent) Turn(ctx context.Context, input string) (string, error) {
 		for _, call := range reply.ToolCalls {
 			calls++
 			var out string
+			var logErr error
 			if calls > a.Limits.MaxToolCalls {
 				out = fmt.Sprintf("error: the limit of %d tool calls per turn is reached; this call did not run", a.Limits.MaxToolCalls)
-				a.logCall(call, "over_limit", "", errors.New(out))
+				logErr = a.logCall(call, "over_limit", "", errors.New(out))
 			} else {
-				out = a.runTool(ctx, call)
+				out, logErr = a.runTool(ctx, call)
 			}
-			a.history = append(a.history, llm.Message{Role: llm.RoleTool, ToolName: call.Name, Content: out})
+			// Every result the model sees is held to the cap, errors included:
+			// they can quote model-supplied text of any length.
+			a.history = append(a.history, llm.Message{
+				Role: llm.RoleTool, ToolName: call.Name, ToolCallID: call.ID,
+				Content: truncate(out, a.Limits.MaxToolOutputBytes),
+			})
+			if logErr != nil {
+				// Fail closed: no further call runs once one could not be logged.
+				return "", fmt.Errorf("%w: %w", ErrAudit, logErr)
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -94,13 +108,12 @@ func (a *Agent) Turn(ctx context.Context, input string) (string, error) {
 
 // runTool executes one call after its permission check and returns the text
 // the model sees. Failures are reported to the model, not to the caller, so
-// it can correct itself.
-func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
+// it can correct itself; the error returned is the audit log's alone.
+func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) (string, error) {
 	tool, perm, ok := a.Tools.Lookup(call.Name)
 	if !ok {
 		err := fmt.Errorf("unknown tool %q", call.Name)
-		a.logCall(call, "unknown", "", err)
-		return "error: " + err.Error()
+		return "error: " + err.Error(), a.logCall(call, "unknown", "", err)
 	}
 
 	decision := string(perm)
@@ -109,29 +122,24 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
 	case terangreal.Confirm:
 		allowed, err := a.confirm(ctx, tool, call)
 		if err != nil {
-			a.logCall(call, "declined", "", err)
-			return "error: confirmation failed: " + err.Error()
+			return "error: confirmation failed: " + err.Error(), a.logCall(call, "declined", "", err)
 		}
 		if !allowed {
 			err := errors.New("the user declined this call")
-			a.logCall(call, "declined", "", err)
-			return "error: " + err.Error()
+			return "error: " + err.Error(), a.logCall(call, "declined", "", err)
 		}
 		decision = "confirmed"
 	default: // Deny, or anything unexpected: fail closed.
 		err := fmt.Errorf("tool %q is not permitted", call.Name)
-		a.logCall(call, "denied", "", err)
-		return "error: " + err.Error()
+		return "error: " + err.Error(), a.logCall(call, "denied", "", err)
 	}
 
 	out, err := tool.Run(ctx, call.Arguments)
 	if err != nil {
-		a.logCall(call, decision, "", err)
-		return "error: " + err.Error()
+		return "error: " + err.Error(), a.logCall(call, decision, "", err)
 	}
 	out = truncate(out, a.Limits.MaxToolOutputBytes)
-	a.logCall(call, decision, out, nil)
-	return out
+	return out, a.logCall(call, decision, out, nil)
 }
 
 func (a *Agent) confirm(ctx context.Context, tool terangreal.Tool, call llm.ToolCall) (bool, error) {
@@ -148,25 +156,33 @@ func (a *Agent) confirm(ctx context.Context, tool terangreal.Tool, call llm.Tool
 	return a.Confirm.Confirm(ctx, call.Name, call.Arguments, preview)
 }
 
-func (a *Agent) logCall(call llm.ToolCall, decision, out string, err error) {
+func (a *Agent) logCall(call llm.ToolCall, decision, out string, err error) error {
 	e := audit.Entry{Tool: call.Name, Args: call.Arguments, Decision: decision, Output: out}
 	if err != nil {
 		e.Error = err.Error()
 	}
-	_ = a.Log.Log(e) // a failed log write must not change what the model sees
+	logErr := a.Log.Log(e)
 	if a.OnTool != nil {
 		a.OnTool(call, decision)
 	}
+	return logErr
 }
 
-// truncate caps s at max bytes without splitting a UTF-8 sequence.
+// truncate caps s at maxBytes, notice included, without splitting a UTF-8
+// sequence. Settings refuse a cap too small to hold the notice; were one
+// given anyway, the text is cut to the cap with no notice.
 func truncate(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
 	}
-	cut := maxBytes
+	notice := fmt.Sprintf("\n[truncated: output was %d bytes]", len(s))
+	budget := maxBytes - len(notice)
+	if budget < 0 {
+		notice, budget = "", maxBytes
+	}
+	cut := budget
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return fmt.Sprintf("%s\n[truncated: output was %d bytes; only the first %d are shown]", s[:cut], len(s), cut)
+	return s[:cut] + notice
 }

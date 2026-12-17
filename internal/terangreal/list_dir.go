@@ -3,7 +3,9 @@ package terangreal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"sort"
 	"strings"
@@ -47,14 +49,22 @@ func (t *ListDir) Run(_ context.Context, raw json.RawMessage) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Check the type before opening: opening a named pipe can block.
+	if info, err := root.Stat(rel); err != nil {
+		return "", err
+	} else if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", args.Path)
+	}
 	f, err := root.Open(rel)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
 
+	// ReadDir(n) reports io.EOF for a directory with no entries; that is an
+	// empty listing, not a failure.
 	entries, err := f.ReadDir(maxListEntries + 1)
-	if err != nil && len(entries) == 0 {
+	if err != nil && !errors.Is(err, io.EOF) && len(entries) == 0 {
 		return "", err
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })

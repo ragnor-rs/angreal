@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/ragnor-rs/angreal/internal/audit"
 	"github.com/ragnor-rs/angreal/internal/llm"
@@ -282,15 +283,55 @@ func TestStepLimit(t *testing.T) {
 	}
 }
 
-func TestOutputIsTruncatedOnARuneBoundary(t *testing.T) {
-	f := newFixture(t, toolsReply(call("auto_tool", `{"text":"`+strings.Repeat("é", 10)+`"}`)), llm.Message{Content: "ok"})
-	f.agent.Limits.MaxToolOutputBytes = 5
+func TestOutputStaysWithinTheCapOnARuneBoundary(t *testing.T) {
+	const capBytes = 61 // leaves an odd number of bytes for 2-byte runes
+	f := newFixture(t, toolsReply(call("auto_tool", `{"text":"`+strings.Repeat("é", 100)+`"}`)), llm.Message{Content: "ok"})
+	f.agent.Limits.MaxToolOutputBytes = capBytes
 	if _, err := f.agent.Turn(t.Context(), "go"); err != nil {
 		t.Fatal(err)
 	}
 	r := f.toolResults()[0]
-	if !strings.HasPrefix(r, "éé\n[truncated") {
-		t.Errorf("result = %q, want two whole runes then the notice", r)
+	if len(r) > capBytes {
+		t.Errorf("result is %d bytes, over the cap of %d: %q", len(r), capBytes, r)
+	}
+	if !utf8.ValidString(r) {
+		t.Errorf("result splits a rune: %q", r)
+	}
+	if !strings.HasPrefix(r, "é") || !strings.Contains(r, "[truncated") {
+		t.Errorf("result = %q, want whole runes then a notice saying it was cut", r)
+	}
+}
+
+func TestErrorResultsAreCappedToo(t *testing.T) {
+	const capBytes = 100
+	long := strings.Repeat("x", 1000)
+	f := newFixture(t,
+		toolsReply(call(long, `{}`), call("auto_tool", `{"fail":true,"text":"`+long+`"}`)),
+		llm.Message{Content: "ok"})
+	f.agent.Limits.MaxToolOutputBytes = capBytes
+	if _, err := f.agent.Turn(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range f.toolResults() {
+		if len(r) > capBytes {
+			t.Errorf("result %d is %d bytes, over the cap of %d", i, len(r), capBytes)
+		}
+	}
+}
+
+func TestAuditWriteFailureEndsTheTurn(t *testing.T) {
+	f := newFixture(t,
+		toolsReply(call("auto_tool", `{"text":"a"}`), call("auto_tool", `{"text":"b"}`)),
+		llm.Message{Content: "ok"})
+	if err := f.agent.Log.Close(); err != nil { // every later write fails
+		t.Fatal(err)
+	}
+	_, err := f.agent.Turn(t.Context(), "go")
+	if !errors.Is(err, ErrAudit) {
+		t.Fatalf("err = %v, want ErrAudit", err)
+	}
+	if f.auto.runs != 1 {
+		t.Errorf("runs = %d: a call ran after the audit log had already failed", f.auto.runs)
 	}
 }
 

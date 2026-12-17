@@ -24,14 +24,20 @@ type Message struct {
 	Content string
 	// ToolCalls is set on assistant messages that ask for tools to run.
 	ToolCalls []ToolCall
-	// ToolName is set on tool messages: the tool whose output Content is.
-	ToolName string
+	// ToolName and ToolCallID are set on tool messages: the tool whose output
+	// Content is, and the call it answers.
+	ToolName   string
+	ToolCallID string
 }
 
 // ToolCall is one tool invocation the model asked for.
 type ToolCall struct {
+	// ID pairs the call with its result. Backends supply one where the
+	// server does not.
+	ID   string
 	Name string
-	// Arguments is the JSON object the model supplied. It is untrusted.
+	// Arguments is the JSON object the model supplied. It is untrusted and
+	// may not even be valid JSON.
 	Arguments json.RawMessage
 }
 

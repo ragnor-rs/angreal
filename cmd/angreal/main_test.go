@@ -1,11 +1,20 @@
 package main
 
 import (
-	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ragnor-rs/angreal/internal/llm"
 )
+
+func confirmer(input string, out io.Writer) *terminalConfirmer {
+	return &terminalConfirmer{in: newLineReader(strings.NewReader(input)), out: out}
+}
 
 func TestConfirmerAllowsOnlyAnExplicitYes(t *testing.T) {
 	for input, want := range map[string]bool{
@@ -17,9 +26,7 @@ func TestConfirmerAllowsOnlyAnExplicitYes(t *testing.T) {
 		"":       false, // end of input
 		"y":      false, // end of input before the newline
 	} {
-		var out strings.Builder
-		c := &terminalConfirmer{in: bufio.NewReader(strings.NewReader(input)), out: &out}
-		got, err := c.Confirm(t.Context(), "write_file", json.RawMessage(`{}`), "")
+		got, err := confirmer(input, io.Discard).Confirm(t.Context(), "write_file", json.RawMessage(`{}`), "")
 		if err != nil || got != want {
 			t.Errorf("answer %q: allowed = %v, %v; want %v", input, got, err, want)
 		}
@@ -28,9 +35,8 @@ func TestConfirmerAllowsOnlyAnExplicitYes(t *testing.T) {
 
 func TestConfirmPromptShowsEscapesVisibly(t *testing.T) {
 	var out strings.Builder
-	c := &terminalConfirmer{in: bufio.NewReader(strings.NewReader("n\n")), out: &out}
 	args := json.RawMessage("{\"path\":\"a\x1b[2K\rsafe.txt\"}")
-	if _, err := c.Confirm(t.Context(), "write_file", args, "preview\x1b[1A"); err != nil {
+	if _, err := confirmer("n\n", &out).Confirm(t.Context(), "write\x1b[1Afile", args, "preview\x1b[1A"); err != nil {
 		t.Fatal(err)
 	}
 	if strings.ContainsRune(out.String(), 0x1b) || strings.ContainsRune(out.String(), '\r') {
@@ -38,5 +44,44 @@ func TestConfirmPromptShowsEscapesVisibly(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `\x1b[2K\x0dsafe.txt`) || !strings.Contains(out.String(), `preview\x1b[1A`) {
 		t.Errorf("escapes not shown: %q", out.String())
+	}
+}
+
+func TestToolLineShowsEscapesVisibly(t *testing.T) {
+	line := toolLine(llm.ToolCall{Name: "x\x1b[2J\r[read_file {}: auto]", Arguments: json.RawMessage("{\"p\":\"\x1b]0;t\x07\"}")}, "unknown")
+	if strings.ContainsAny(line, "\x1b\r\x07") {
+		t.Fatalf("raw control characters in the tool line: %q", line)
+	}
+}
+
+// Ctrl-C at the confirm prompt cancels the turn's context; the question must
+// stop waiting and decline, and the line typed afterwards must go to the next
+// prompt rather than be swallowed.
+func TestCancelledPromptStopsWaitingAndKeepsTheNextLine(t *testing.T) {
+	pr, pw := io.Pipe()
+	c := &terminalConfirmer{in: newLineReader(pr), out: io.Discard}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	var allowed bool
+	go func() {
+		var err error
+		allowed, err = c.Confirm(ctx, "write_file", json.RawMessage(`{}`), "")
+		done <- err
+	}()
+	cancel()
+	select {
+	case err := <-done:
+		if allowed || !errors.Is(err, context.Canceled) {
+			t.Fatalf("allowed = %v, err = %v; want declined with the cancellation", allowed, err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the prompt kept waiting after the turn was cancelled")
+	}
+
+	go func() { _, _ = io.WriteString(pw, "next question\n") }()
+	line, err := c.in.next(t.Context())
+	if err != nil || line != "next question\n" {
+		t.Fatalf("next line = %q, %v; it was swallowed by the cancelled prompt", line, err)
 	}
 }

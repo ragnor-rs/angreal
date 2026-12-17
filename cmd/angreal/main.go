@@ -19,7 +19,7 @@ import (
 	"github.com/ragnor-rs/angreal/internal/audit"
 	"github.com/ragnor-rs/angreal/internal/config"
 	"github.com/ragnor-rs/angreal/internal/llm"
-	"github.com/ragnor-rs/angreal/internal/llm/ollama"
+	"github.com/ragnor-rs/angreal/internal/llm/openai"
 	"github.com/ragnor-rs/angreal/internal/loop"
 	"github.com/ragnor-rs/angreal/internal/terangreal"
 )
@@ -77,15 +77,16 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	}
 	defer func() { _ = log.Close() }()
 
-	client := ollama.New(settings.Backend.URL)
+	b := settings.Backend
+	client := openai.New(b.URL, openai.Sampling{MaxTokens: b.MaxTokens, Temperature: b.Temperature, TopP: b.TopP, TopK: b.TopK})
 	checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	err = client.CheckModel(checkCtx, settings.Model)
+	err = client.Check(checkCtx)
 	cancel()
 	if err != nil {
 		return err
 	}
 
-	in := bufio.NewReader(stdin)
+	in := newLineReader(stdin)
 	agent := &loop.Agent{
 		Backend: client,
 		Model:   settings.Model,
@@ -98,16 +99,14 @@ func run(stdin io.Reader, stdout io.Writer) error {
 			MaxToolOutputBytes: settings.Limits.MaxToolOutputBytes,
 		},
 		OnText: func(s string) { _, _ = io.WriteString(stdout, visible(s)) },
-		OnTool: func(call llm.ToolCall, decision string) {
-			_, _ = fmt.Fprintf(stdout, "\n[%s %s: %s]\n", call.Name, visible(string(call.Arguments)), decision)
-		},
+		OnTool: func(call llm.ToolCall, decision string) { _, _ = io.WriteString(stdout, toolLine(call, decision)) },
 	}
 	agent.SetSystemPrompt(settings.SystemPrompt)
 
 	banner(stdout, settings, from)
 	for {
 		_, _ = fmt.Fprint(stdout, "\n> ")
-		line, err := in.ReadString('\n')
+		line, err := in.next(context.Background())
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}
@@ -130,6 +129,8 @@ func run(stdin io.Reader, stdout io.Writer) error {
 			_, _ = fmt.Fprintf(stdout, "[turn ended: the limit of %d steps was reached before the model answered]\n", settings.Limits.MaxSteps)
 		case errors.Is(turnErr, context.Canceled):
 			_, _ = fmt.Fprintln(stdout, "[turn cancelled]")
+		case errors.Is(turnErr, loop.ErrAudit):
+			return turnErr // nothing more may run unlogged
 		default:
 			_, _ = fmt.Fprintf(stdout, "[error: %s]\n", visible(turnErr.Error()))
 		}
@@ -144,8 +145,12 @@ func banner(w io.Writer, s *config.Settings, from string) {
 	if from != "" {
 		source = from
 	}
-	_, _ = fmt.Fprintf(w, "angreal — model %s\nsettings: %s\nreadable: %s\nwritable: %s\naudit log: %s\nCtrl-C cancels a turn, Ctrl-D quits.\n",
-		s.Model, source, listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), s.LogFile)
+	model := s.Model
+	if model == "" {
+		model = "whatever the server has loaded"
+	}
+	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nreadable: %s\nwritable: %s\naudit log: %s\nCtrl-C cancels a turn, Ctrl-D quits.\n",
+		model, s.Backend.URL, source, listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), s.LogFile)
 }
 
 func listOrNone(paths []string) string {
@@ -155,26 +160,76 @@ func listOrNone(paths []string) string {
 	return strings.Join(paths, ", ")
 }
 
+// toolLine is what the terminal shows for a handled tool call. Everything in
+// it but the decision came from the model, so all of it is made visible.
+func toolLine(call llm.ToolCall, decision string) string {
+	return fmt.Sprintf("\n[%s %s: %s]\n", visible(call.Name), visible(string(call.Arguments)), decision)
+}
+
+// lineReader reads stdin on one goroutine for the whole session, so that a
+// prompt can stop waiting (on Ctrl-C) without leaving a reader behind that
+// would swallow the next line typed.
+type lineReader struct {
+	lines chan lineResult
+}
+
+type lineResult struct {
+	line string
+	err  error
+}
+
+func newLineReader(r io.Reader) *lineReader {
+	lr := &lineReader{lines: make(chan lineResult)}
+	go func() {
+		br := bufio.NewReader(r)
+		for {
+			line, err := br.ReadString('\n')
+			lr.lines <- lineResult{line, err}
+			if err != nil {
+				close(lr.lines)
+				return
+			}
+		}
+	}()
+	return lr
+}
+
+// next returns the next line, or ctx's error if ctx ends first. After end of
+// input it keeps returning io.EOF.
+func (lr *lineReader) next(ctx context.Context) (string, error) {
+	select {
+	case res, ok := <-lr.lines:
+		if !ok {
+			return "", io.EOF
+		}
+		return res.line, res.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
 // terminalConfirmer asks on the terminal. Only "y" or "yes" allows the call;
-// anything else, end of input included, declines it.
+// anything else, end of input included, declines it, and a cancelled turn
+// stops the question.
 type terminalConfirmer struct {
-	in  *bufio.Reader
+	in  *lineReader
 	out io.Writer
 }
 
-func (c *terminalConfirmer) Confirm(_ context.Context, tool string, args json.RawMessage, preview string) (bool, error) {
+func (c *terminalConfirmer) Confirm(ctx context.Context, tool string, args json.RawMessage, preview string) (bool, error) {
 	_, _ = fmt.Fprintf(c.out, "\n%s wants to run with arguments:\n  %s\n", visible(tool), visible(string(args)))
 	if preview != "" {
 		_, _ = fmt.Fprintf(c.out, "%s\n", visible(preview))
 	}
 	_, _ = fmt.Fprint(c.out, "Allow? [y/N] ")
-	answer, err := c.in.ReadString('\n')
+	answer, err := c.in.next(ctx)
 	if errors.Is(err, io.EOF) {
 		// End of input is not a yes.
 		_, _ = fmt.Fprintln(c.out)
 		return false, nil
 	}
 	if err != nil {
+		_, _ = fmt.Fprintln(c.out)
 		return false, err
 	}
 	switch strings.ToLower(strings.TrimSpace(answer)) {

@@ -49,6 +49,14 @@ func (t *ReadFile) Run(_ context.Context, raw json.RawMessage) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Check the type before opening: opening a named pipe or a device can
+	// block, and nothing a model asks for should be able to hang the session.
+	// The check is repeated on the open file, which is what is read.
+	if info, err := root.Stat(rel); err != nil {
+		return "", err
+	} else if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", args.Path)
+	}
 	f, err := root.Open(rel)
 	if err != nil {
 		return "", err
