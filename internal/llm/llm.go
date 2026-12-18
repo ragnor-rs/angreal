@@ -28,6 +28,9 @@ type Message struct {
 	// Content is, and the call it answers.
 	ToolName   string
 	ToolCallID string
+	// Truncated is set on an assistant reply the server stopped at its token
+	// limit, so it may be cut mid-answer or mid-call.
+	Truncated bool
 }
 
 // ToolCall is one tool invocation the model asked for.
@@ -56,9 +59,17 @@ type Request struct {
 	Tools    []ToolSpec
 }
 
+// Chunk is a piece of a reply as it streams in. Reasoning chunks are the
+// model's thinking: shown to the person apart from the answer, and never part
+// of the reply's Content, so they are never sent back to the model.
+type Chunk struct {
+	Text      string
+	Reasoning bool
+}
+
 // Backend is a model server. Implementations live in subpackages.
 type Backend interface {
 	// Chat sends the conversation and returns the assistant's reply.
-	// onText, when non-nil, receives reply content as it streams in.
-	Chat(ctx context.Context, req Request, onText func(string)) (Message, error)
+	// onChunk, when non-nil, receives the reply as it streams in.
+	Chat(ctx context.Context, req Request, onChunk func(Chunk)) (Message, error)
 }

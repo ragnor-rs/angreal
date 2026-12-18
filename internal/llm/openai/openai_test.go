@@ -51,7 +51,7 @@ func TestChatStreamsContentAndAssemblesFragmentedToolCalls(t *testing.T) {
 		`[DONE]`,
 	), &got)
 
-	var streamed strings.Builder
+	var streamed, thought strings.Builder
 	msg, err := New(srv.URL+"/v1", Sampling{MaxTokens: 8192, Temperature: 1, TopP: 0.95, TopK: 20}).Chat(t.Context(), llm.Request{
 		Model: "m",
 		Messages: []llm.Message{
@@ -60,13 +60,22 @@ func TestChatStreamsContentAndAssemblesFragmentedToolCalls(t *testing.T) {
 			{Role: llm.RoleTool, ToolName: "read_file", ToolCallID: "c1", Content: "x"},
 		},
 		Tools: []llm.ToolSpec{{Name: "read_file", Description: "d", Parameters: json.RawMessage(`{"type":"object"}`)}},
-	}, func(s string) { streamed.WriteString(s) })
+	}, func(c llm.Chunk) {
+		if c.Reasoning {
+			thought.WriteString(c.Text)
+		} else {
+			streamed.WriteString(c.Text)
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	if msg.Content != "Let me look." || streamed.String() != "Let me look." {
-		t.Errorf("content = %q, streamed = %q; reasoning must not appear", msg.Content, streamed.String())
+		t.Errorf("content = %q, streamed = %q; reasoning must not be part of the answer", msg.Content, streamed.String())
+	}
+	if thought.String() != "secret chain of thought" {
+		t.Errorf("reasoning streamed = %q, want it shown apart from the answer", thought.String())
 	}
 	if len(msg.ToolCalls) != 2 {
 		t.Fatalf("tool calls = %+v", msg.ToolCalls)
@@ -89,6 +98,105 @@ func TestChatStreamsContentAndAssemblesFragmentedToolCalls(t *testing.T) {
 	}
 	if m := got.Messages[2]; m.ToolCallID != "c1" || m.Role != "tool" {
 		t.Errorf("tool result sent as %+v, want it tied to its call", m)
+	}
+}
+
+// chat runs one streamed reply through the client and returns the message,
+// the answer as streamed and the reasoning as streamed.
+func chat(t *testing.T, events ...string) (llm.Message, string, string) {
+	t.Helper()
+	srv := serve(t, sse(events...), nil)
+	var answer, thought strings.Builder
+	msg, err := New(srv.URL+"/v1", Sampling{}).Chat(t.Context(), llm.Request{}, func(c llm.Chunk) {
+		if c.Reasoning {
+			thought.WriteString(c.Text)
+		} else {
+			answer.WriteString(c.Text)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return msg, answer.String(), thought.String()
+}
+
+func delta(s string) string {
+	b, _ := json.Marshal(s)
+	return `{"choices":[{"delta":{"content":` + string(b) + `}}]}`
+}
+
+func TestInlineThinkBlockIsReasoningEvenWhenTheTagsAreSplit(t *testing.T) {
+	msg, answer, thought := chat(t,
+		delta("\n<thi"), delta("nk>pondering"), delta(" more</th"), delta("ink>\n\nThe answer."), `[DONE]`)
+	if msg.Content != "The answer." || answer != "The answer." {
+		t.Errorf("content = %q, answer streamed = %q", msg.Content, answer)
+	}
+	if thought != "pondering more" {
+		t.Errorf("reasoning = %q", thought)
+	}
+}
+
+func TestUntaggedReasoningIsKeptOutOfTheAnswer(t *testing.T) {
+	// The chat template put <think> in the prompt, so the reply opens inside
+	// the reasoning with no tag of its own.
+	msg, _, _ := chat(t, delta("thinking it over"), delta("</think>"), delta("Done. A later </think> stays."), `[DONE]`)
+	if msg.Content != "Done. A later </think> stays." {
+		t.Errorf("content = %q, want only what follows the first </think>", msg.Content)
+	}
+}
+
+func TestPlainAnswerIsUntouched(t *testing.T) {
+	msg, answer, thought := chat(t, delta("<b>not"), delta(" a tag</b>"), `[DONE]`)
+	if msg.Content != "<b>not a tag</b>" || answer != msg.Content || thought != "" {
+		t.Errorf("content = %q, answer = %q, reasoning = %q", msg.Content, answer, thought)
+	}
+}
+
+func TestReplyCutAtTheTokenLimitIsMarked(t *testing.T) {
+	msg, _, _ := chat(t, delta("half an ans"), `{"choices":[{"delta":{},"finish_reason":"length"}]}`, `[DONE]`)
+	if !msg.Truncated {
+		t.Error("a reply finished for length must be marked truncated")
+	}
+	msg, _, _ = chat(t, delta("whole"), `{"choices":[{"delta":{},"finish_reason":"stop"}]}`, `[DONE]`)
+	if msg.Truncated {
+		t.Error("a reply finished for stop must not be marked truncated")
+	}
+}
+
+func TestToolCallsWithoutIndexOrWithRepeatedNamesStayApart(t *testing.T) {
+	msg, _, _ := chat(t,
+		`{"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"read_file","arguments":"{\"path\":\"x\"}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"id":"b","function":{"name":"list_dir","arguments":"{}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"read_file","arguments":"{\"pa"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"read_file","arguments":"th\":\"y\"}"}}]}}]}`,
+		`[DONE]`)
+	want := []struct{ id, name, args string }{
+		{"a", "read_file", `{"path":"x"}`},
+		{"b", "list_dir", `{}`},
+		{"c", "read_file", `{"path":"y"}`},
+	}
+	if len(msg.ToolCalls) != len(want) {
+		t.Fatalf("tool calls = %+v", msg.ToolCalls)
+	}
+	for i, w := range want {
+		if c := msg.ToolCalls[i]; c.ID != w.id || c.Name != w.name || string(c.Arguments) != w.args {
+			t.Errorf("call %d = %+v, want %+v", i, c, w)
+		}
+	}
+}
+
+func TestUnparseableArgumentsAreNotSentBackVerbatim(t *testing.T) {
+	var got chatRequest
+	srv := serve(t, sse(delta("ok"), `[DONE]`), &got)
+	_, err := New(srv.URL+"/v1", Sampling{}).Chat(t.Context(), llm.Request{Messages: []llm.Message{
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "read_file", Arguments: json.RawMessage(`{"path":`)}}},
+		{Role: llm.RoleTool, ToolName: "read_file", ToolCallID: "c1", Content: "error: invalid arguments"},
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := got.Messages[0].ToolCalls[0].Function.Arguments; a != "{}" {
+		t.Errorf("arguments sent back as %q, want {} so the server can parse its history", a)
 	}
 }
 
@@ -131,6 +239,13 @@ func TestCheck(t *testing.T) {
 	}
 	if err := New(srv.URL+"/wrong", Sampling{}).Check(t.Context()); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Errorf("wrong API root: err = %v", err)
+	}
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "<!doctype html><html></html>")
+	}))
+	defer web.Close()
+	if err := New(web.URL+"/v1", Sampling{}).Check(t.Context()); err == nil || !strings.Contains(err.Error(), web.URL) {
+		t.Errorf("a web server answering 200 on every path: err = %v, want a refusal naming the address", err)
 	}
 	srv.Close()
 	if err := New(srv.URL+"/v1", Sampling{}).Check(t.Context()); err == nil || !strings.Contains(err.Error(), "cannot reach") {

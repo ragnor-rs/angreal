@@ -13,6 +13,10 @@ could alone. angreal does the same for a local model: it gives it controlled acc
 
 - Talks to a model behind an OpenAI-compatible chat API — [mlx-lm](https://github.com/ml-explore/mlx-lm)'s
   `mlx_lm.server`, Ollama's `/v1` endpoint, or similar — streaming its replies to your terminal.
+  No API key is sent: angreal is for local servers.
+- Shows the model's reasoning as it streams, dimmed (or between `[thinking]` markers when the
+  output is not a terminal), and never sends it back to the model. A reply the server cut off at
+  `max_tokens` is reported as cut off, and any tool call in it is not run.
 - Lets the model call tools. Today: `read_file` and `list_dir`.
 - Confines every file access to the folders you grant, using Go's `os.Root`, so `..` and symlinks
   cannot reach outside them. Folders inside other users' homes, or containing them, are refused.

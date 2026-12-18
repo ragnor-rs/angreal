@@ -158,11 +158,11 @@ environment:
 e2e_register:
   carrier: none
   absent_reason: No case drives a session end to end against a running model; every test runs in-process with a scripted backend, so there are no end-to-end cases to register.
-  revisit_when: A case lands that drives the loop end to end against a running Ollama model.
+  revisit_when: A case lands that drives the loop end to end against a running model server (mlx_lm.server or Ollama's /v1).
 executed:
   carrier: none
   absent_reason: Nothing the build runs stands a dependency up, so no run of it can skip a case and still report success.
-  revisit_when: A test lands that needs Ollama, rg, jq or a search provider stood up for the run.
+  revisit_when: A test lands that needs a model server, rg, jq or a search provider stood up for the run.
 checks_local: []
 already_run:
   never_guard: []
@@ -208,7 +208,7 @@ loop_exempt:
 test_tiers:
   carrier: none
   absent_reason: 'There is one tier: go test runs every case in-process, with fakes at the backend seam and nothing stood up, so no second tier exists whose silence could be read as green.'
-  revisit_when: A test lands that needs Ollama, rg, jq or SearXNG running.
+  revisit_when: A test lands that needs a model server, rg, jq or SearXNG running.
 reversals: []
 deploy: []
 release:

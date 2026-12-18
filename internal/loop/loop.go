@@ -19,6 +19,11 @@ import (
 // Limits.MaxSteps round trips.
 var ErrStepLimit = errors.New("step limit reached before the model answered")
 
+// ErrTruncated is returned when the server stopped the model's reply at its
+// token limit. The cut reply's text is kept; tool calls in it are not run,
+// since their arguments may be cut too.
+var ErrTruncated = errors.New("the reply was cut off at the server's token limit")
+
 // ErrAudit is returned when a tool call could not be written to the audit
 // log. The turn ends there, so nothing runs unlogged.
 var ErrAudit = errors.New("audit log write failed")
@@ -44,8 +49,9 @@ type Agent struct {
 	Confirm Confirmer
 	Log     *audit.Logger
 	Limits  Limits
-	// OnText receives assistant text as it streams. May be nil.
-	OnText func(string)
+	// OnChunk receives the reply as it streams, reasoning marked apart from
+	// the answer. May be nil.
+	OnChunk func(llm.Chunk)
 	// OnTool is told about each tool call and the decision taken on it, once
 	// the call has been handled and logged. May be nil.
 	OnTool func(call llm.ToolCall, decision string)
@@ -70,9 +76,14 @@ func (a *Agent) Turn(ctx context.Context, input string) (string, error) {
 			Model:    a.Model,
 			Messages: a.history,
 			Tools:    a.Tools.Specs(),
-		}, a.OnText)
+		}, a.OnChunk)
 		if err != nil {
 			return "", err
+		}
+		if reply.Truncated {
+			reply.ToolCalls = nil
+			a.history = append(a.history, reply)
+			return reply.Content, ErrTruncated
 		}
 		a.history = append(a.history, reply)
 		if len(reply.ToolCalls) == 0 {
@@ -134,7 +145,7 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) (string, error) 
 		return "error: " + err.Error(), a.logCall(call, "denied", "", err)
 	}
 
-	out, err := tool.Run(ctx, call.Arguments)
+	out, err := tool.Run(ctx, terangreal.CoerceArgs(tool.Spec().Parameters, call.Arguments))
 	if err != nil {
 		return "error: " + err.Error(), a.logCall(call, decision, "", err)
 	}

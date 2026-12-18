@@ -85,3 +85,23 @@ func TestCancelledPromptStopsWaitingAndKeepsTheNextLine(t *testing.T) {
 		t.Fatalf("next line = %q, %v; it was swallowed by the cancelled prompt", line, err)
 	}
 }
+
+func TestReasoningIsPrintedApartFromTheAnswer(t *testing.T) {
+	var out strings.Builder
+	p := &chunkPrinter{w: &out}
+	p.Print(llm.Chunk{Text: "hmm", Reasoning: true})
+	p.Print(llm.Chunk{Text: "answer"})
+	p.Print(llm.Chunk{Text: "again", Reasoning: true})
+	p.End()
+	if want := "[thinking]\nhmm\n[/thinking]\nanswer[thinking]\nagain\n[/thinking]\n"; out.String() != want {
+		t.Errorf("printed %q, want %q", out.String(), want)
+	}
+
+	out.Reset()
+	p = &chunkPrinter{w: &out, terminal: true}
+	p.Print(llm.Chunk{Text: "hmm\x1b[31m", Reasoning: true})
+	p.End()
+	if got := out.String(); !strings.HasPrefix(got, "\x1b[2m") || !strings.HasSuffix(got, "\x1b[0m\n") || strings.Contains(got, "\x1b[31m") {
+		t.Errorf("printed %q, want dimmed reasoning with the model's own escape made visible", got)
+	}
+}

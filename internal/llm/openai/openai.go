@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
 	"strings"
 
 	"github.com/ragnor-rs/angreal/internal/llm"
@@ -49,7 +48,6 @@ type wireMessage struct {
 	Content    string         `json:"content"`
 	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
-	Name       string         `json:"name,omitempty"`
 }
 
 type wireToolCall struct {
@@ -89,18 +87,21 @@ type chatRequest struct {
 type chunk struct {
 	Choices []struct {
 		Delta struct {
-			Content   string `json:"content"`
-			ToolCalls []struct {
-				Index    int    `json:"index"`
+			Content string `json:"content"`
+			// Reasoning arrives in a field of its own: `reasoning` on
+			// mlx_lm.server and Ollama, `reasoning_content` on others.
+			Reasoning        string `json:"reasoning"`
+			ReasoningContent string `json:"reasoning_content"`
+			ToolCalls        []struct {
+				// Index is a pointer so that a server leaving it out is told
+				// apart from one sending index 0.
+				Index    *int   `json:"index"`
 				ID       string `json:"id"`
 				Function struct {
 					Name      string `json:"name"`
 					Arguments string `json:"arguments"`
 				} `json:"function"`
 			} `json:"tool_calls"`
-			// Reasoning arrives in a field of its own on some servers. It is
-			// deliberately not decoded: it is never shown as the answer and
-			// never fed back into the conversation.
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
@@ -112,7 +113,7 @@ type chunk struct {
 // Chat implements llm.Backend. The reply streams as server-sent events:
 // content arrives token by token, and each tool call's arguments arrive in
 // fragments keyed by the call's index.
-func (c *Client) Chat(ctx context.Context, req llm.Request, onText func(string)) (llm.Message, error) {
+func (c *Client) Chat(ctx context.Context, req llm.Request, onChunk func(llm.Chunk)) (llm.Message, error) {
 	body, err := json.Marshal(c.toWire(req))
 	if err != nil {
 		return llm.Message{}, fmt.Errorf("encode request: %w", err)
@@ -134,7 +135,7 @@ func (c *Client) Chat(ctx context.Context, req llm.Request, onText func(string))
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return llm.Message{}, fmt.Errorf("model server: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
 	}
-	return readStream(io.LimitReader(resp.Body, maxStreamBytes), onText)
+	return readStream(io.LimitReader(resp.Body, maxStreamBytes), onChunk)
 }
 
 type partialCall struct {
@@ -142,11 +143,144 @@ type partialCall struct {
 	args     strings.Builder
 }
 
-func readStream(r io.Reader, onText func(string)) (llm.Message, error) {
+// calls assembles tool calls from their streamed fragments, in the order
+// they first appeared.
+type calls struct {
+	list    []*partialCall
+	byIndex map[int]*partialCall
+}
+
+func (cs *calls) add(index *int, id, name, args string) {
+	var p *partialCall
+	switch {
+	case index != nil && cs.byIndex[*index] != nil && (id == "" || id == cs.byIndex[*index].id || cs.byIndex[*index].id == ""):
+		p = cs.byIndex[*index]
+	case index == nil && id == "" && len(cs.list) > 0:
+		// No index and no id: a continuation of the latest call.
+		p = cs.list[len(cs.list)-1]
+	default:
+		// A new index, or a new id where the index was reused or left out.
+		p = &partialCall{}
+		cs.list = append(cs.list, p)
+		if index != nil {
+			if cs.byIndex == nil {
+				cs.byIndex = map[int]*partialCall{}
+			}
+			cs.byIndex[*index] = p
+		}
+	}
+	if id != "" {
+		p.id = id
+	}
+	// Some servers repeat the whole name in every fragment; others stream
+	// it in pieces.
+	if name != "" && name != p.name {
+		p.name += name
+	}
+	p.args.WriteString(args)
+}
+
+const (
+	thinkOpen  = "<think>"
+	thinkClose = "</think>"
+)
+
+// content splits streamed content into reasoning and answer. Reasoning comes
+// either in a field of its own, or inline in the content: opened by
+// <think>, or with the opening tag left in the prompt by the chat template,
+// in which case it is only known for reasoning once </think> arrives.
+type content struct {
+	onChunk func(llm.Chunk)
+	answer  strings.Builder
+	pending string // held back: it may be the start of a tag
+	started bool   // anything but whitespace has been seen
+	inThink bool   // inside an inline <think> block
+	closed  bool   // a </think> was seen: the rest is answer, tags and all
+}
+
+func (c *content) emit(text string, reasoning bool) {
+	if text == "" {
+		return
+	}
+	if !reasoning {
+		c.answer.WriteString(text)
+	}
+	if c.onChunk != nil {
+		c.onChunk(llm.Chunk{Text: text, Reasoning: reasoning})
+	}
+}
+
+func (c *content) reasoning(text string) { c.emit(text, true) }
+
+func (c *content) write(text string) {
+	c.pending += text
+	for {
+		if !c.started {
+			trimmed := strings.TrimLeft(c.pending, " \t\r\n")
+			if trimmed == "" {
+				return
+			}
+			if strings.HasPrefix(thinkOpen, trimmed) && trimmed != thinkOpen {
+				return // could still become <think>
+			}
+			c.started = true
+			if rest, ok := strings.CutPrefix(trimmed, thinkOpen); ok {
+				c.inThink, c.pending = true, rest
+			}
+		}
+		i := -1
+		if !c.closed {
+			i = strings.Index(c.pending, thinkClose)
+		}
+		if i < 0 {
+			// Emit all but a tail that could be the start of </think>.
+			keep := 0
+			if !c.closed {
+				keep = partialSuffix(c.pending, thinkClose)
+			}
+			c.emit(c.pending[:len(c.pending)-keep], c.inThink)
+			c.pending = c.pending[len(c.pending)-keep:]
+			return
+		}
+		if c.inThink {
+			c.emit(c.pending[:i], true)
+		} else {
+			// Untagged reasoning, already shown as it came: it is dropped
+			// from the answer, so it is never sent back to the model.
+			c.emit(c.pending[:i], false)
+			c.answer.Reset()
+			if c.onChunk != nil {
+				c.onChunk(llm.Chunk{Text: "\n"})
+			}
+		}
+		c.inThink, c.closed = false, true
+		c.pending = strings.TrimLeft(c.pending[i+len(thinkClose):], "\r\n")
+	}
+}
+
+func (c *content) flush() string {
+	c.emit(c.pending, c.inThink)
+	c.pending = ""
+	return c.answer.String()
+}
+
+// partialSuffix is the length of the longest suffix of s that is a proper
+// prefix of tag.
+func partialSuffix(s, tag string) int {
+	for n := min(len(s), len(tag)-1); n > 0; n-- {
+		if strings.HasSuffix(s, tag[:n]) {
+			return n
+		}
+	}
+	return 0
+}
+
+func readStream(r io.Reader, onChunk func(llm.Chunk)) (llm.Message, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64<<10), 8<<20)
-	var content strings.Builder
-	calls := map[int]*partialCall{}
+	text := content{onChunk: onChunk}
+	var cs calls
+	truncated := false
 	for sc.Scan() {
 		line := sc.Text()
 		data, ok := strings.CutPrefix(line, "data:")
@@ -155,7 +289,7 @@ func readStream(r io.Reader, onText func(string)) (llm.Message, error) {
 		}
 		data = strings.TrimSpace(data)
 		if data == "[DONE]" {
-			return finish(content.String(), calls), nil
+			return finish(text.flush(), cs, truncated), nil
 		}
 		var ch chunk
 		if err := json.Unmarshal([]byte(data), &ch); err != nil {
@@ -165,23 +299,15 @@ func readStream(r io.Reader, onText func(string)) (llm.Message, error) {
 			return llm.Message{}, fmt.Errorf("model server: %s", ch.Error.Message)
 		}
 		for _, choice := range ch.Choices {
-			if text := choice.Delta.Content; text != "" {
-				content.WriteString(text)
-				if onText != nil {
-					onText(text)
-				}
+			d := choice.Delta
+			text.reasoning(d.Reasoning)
+			text.reasoning(d.ReasoningContent)
+			text.write(d.Content)
+			for _, tc := range d.ToolCalls {
+				cs.add(tc.Index, tc.ID, tc.Function.Name, tc.Function.Arguments)
 			}
-			for _, tc := range choice.Delta.ToolCalls {
-				p := calls[tc.Index]
-				if p == nil {
-					p = &partialCall{}
-					calls[tc.Index] = p
-				}
-				if tc.ID != "" {
-					p.id = tc.ID
-				}
-				p.name += tc.Function.Name
-				p.args.WriteString(tc.Function.Arguments)
+			if choice.FinishReason != nil && *choice.FinishReason == "length" {
+				truncated = true
 			}
 		}
 	}
@@ -191,15 +317,9 @@ func readStream(r io.Reader, onText func(string)) (llm.Message, error) {
 	return llm.Message{}, errors.New("model server: stream ended before the reply was done")
 }
 
-func finish(content string, calls map[int]*partialCall) llm.Message {
-	out := llm.Message{Role: llm.RoleAssistant, Content: content}
-	indexes := make([]int, 0, len(calls))
-	for i := range calls {
-		indexes = append(indexes, i)
-	}
-	sort.Ints(indexes)
-	for n, i := range indexes {
-		p := calls[i]
+func finish(answer string, cs calls, truncated bool) llm.Message {
+	out := llm.Message{Role: llm.RoleAssistant, Content: answer, Truncated: truncated}
+	for n, p := range cs.list {
 		args := strings.TrimSpace(p.args.String())
 		if args == "" {
 			args = "{}"
@@ -224,13 +344,17 @@ func (c *Client) toWire(req llm.Request) chatRequest {
 	}
 	for _, m := range req.Messages {
 		wm := wireMessage{Role: string(m.Role), Content: m.Content, ToolCallID: m.ToolCallID}
-		if m.Role == llm.RoleTool {
-			wm.Name = m.ToolName
-		}
 		for _, tc := range m.ToolCalls {
+			// Arguments that are not JSON were already refused as a tool
+			// error; servers that parse history would refuse them again on
+			// every later request, so they are sent back as an empty object.
+			args := string(tc.Arguments)
+			if !json.Valid(tc.Arguments) {
+				args = "{}"
+			}
 			wm.ToolCalls = append(wm.ToolCalls, wireToolCall{
 				ID: tc.ID, Type: "function",
-				Function: wireCallFunction{Name: tc.Name, Arguments: string(tc.Arguments)},
+				Function: wireCallFunction{Name: tc.Name, Arguments: args},
 			})
 		}
 		w.Messages = append(w.Messages, wm)
@@ -253,12 +377,19 @@ func (c *Client) Check(ctx context.Context) error {
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("cannot reach the model server at %s (is mlx_lm.server running?): %w", c.baseURL, err)
+		return fmt.Errorf("cannot reach the model server at %s (is it running?): %w", c.baseURL, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("the model server at %s answered %s; is this an OpenAI-compatible API root?", c.baseURL, resp.Status)
+	}
+	// A server that answers 200 on every path (a web app, a proxy's index
+	// page) is not a model server: the model list must decode.
+	var models struct {
+		Data []json.RawMessage `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&models); err != nil || models.Data == nil {
+		return fmt.Errorf("the server at %s did not answer %s/models with a model list; is this an OpenAI-compatible API root?", c.baseURL, c.baseURL)
 	}
 	return nil
 }

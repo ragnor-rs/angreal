@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/ragnor-rs/angreal/internal/llm"
@@ -49,7 +50,7 @@ type Previewer interface {
 	Preview(ctx context.Context, args json.RawMessage) (string, error)
 }
 
-// Env is what the built-in tools are granted by the profile.
+// Env is what the built-in tools are granted by the settings.
 type Env struct {
 	Readable     *Roots
 	Writable     *Roots
@@ -76,8 +77,8 @@ type Registry struct {
 }
 
 // Build enables the named tools out of available, applying permission
-// overrides from the profile. Unknown names are an error, so a typo in a
-// profile never silently drops a tool or an override.
+// overrides from the settings. Unknown names are an error, so a typo in the
+// settings never silently drops a tool or an override.
 func Build(available []Tool, enabled []string, overrides map[string]string) (*Registry, error) {
 	byName := make(map[string]Tool, len(available))
 	for _, t := range available {
@@ -126,6 +127,61 @@ func (r *Registry) Specs() []llm.ToolSpec {
 	}
 	sort.Slice(specs, func(i, j int) bool { return specs[i].Name < specs[j].Name })
 	return specs
+}
+
+// CoerceArgs converts top-level argument values that arrived as strings to
+// the type the tool's schema gives them, where the string parses as that
+// type: some servers pass every parameter value as a string. Anything else,
+// including arguments that are not a JSON object, is returned unchanged for
+// the tool's own decoding to accept or refuse.
+func CoerceArgs(schema, args json.RawMessage) json.RawMessage {
+	var s struct {
+		Properties map[string]struct {
+			Type string `json:"type"`
+		} `json:"properties"`
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(schema, &s) != nil || json.Unmarshal(args, &obj) != nil {
+		return args
+	}
+	changed := false
+	for name, raw := range obj {
+		var str string
+		if json.Unmarshal(raw, &str) != nil {
+			continue // not a string: nothing to coerce
+		}
+		var v any
+		var err error
+		switch s.Properties[name].Type {
+		case "integer":
+			v, err = strconv.ParseInt(strings.TrimSpace(str), 10, 64)
+		case "number":
+			v, err = strconv.ParseFloat(strings.TrimSpace(str), 64)
+		case "boolean":
+			v, err = strconv.ParseBool(strings.TrimSpace(str))
+		case "array", "object":
+			trimmed := strings.TrimSpace(str)
+			if json.Valid([]byte(trimmed)) {
+				obj[name], changed = json.RawMessage(trimmed), true
+			}
+			continue
+		default:
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		enc, _ := json.Marshal(v)
+		obj[name], changed = enc, true
+	}
+	if !changed {
+		return args
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return args
+	}
+	return out
 }
 
 // decodeArgs strictly decodes a model's arguments into v: unknown fields and

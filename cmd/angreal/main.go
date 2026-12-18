@@ -87,6 +87,7 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	}
 
 	in := newLineReader(stdin)
+	printer := &chunkPrinter{w: stdout, terminal: isTerminal(stdout)}
 	agent := &loop.Agent{
 		Backend: client,
 		Model:   settings.Model,
@@ -98,8 +99,11 @@ func run(stdin io.Reader, stdout io.Writer) error {
 			MaxToolCalls:       settings.Limits.MaxToolCallsPerTurn,
 			MaxToolOutputBytes: settings.Limits.MaxToolOutputBytes,
 		},
-		OnText: func(s string) { _, _ = io.WriteString(stdout, visible(s)) },
-		OnTool: func(call llm.ToolCall, decision string) { _, _ = io.WriteString(stdout, toolLine(call, decision)) },
+		OnChunk: printer.Print,
+		OnTool: func(call llm.ToolCall, decision string) {
+			printer.End()
+			_, _ = io.WriteString(stdout, toolLine(call, decision))
+		},
 	}
 	agent.SetSystemPrompt(settings.SystemPrompt)
 
@@ -122,9 +126,12 @@ func run(stdin io.Reader, stdout io.Writer) error {
 		turnCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		_, turnErr := agent.Turn(turnCtx, input)
 		stop()
+		printer.End()
 		_, _ = fmt.Fprintln(stdout)
 		switch {
 		case turnErr == nil:
+		case errors.Is(turnErr, loop.ErrTruncated):
+			_, _ = fmt.Fprintf(stdout, "[reply cut off: the server stopped it at max_tokens (%d); tool calls in it did not run]\n", settings.Backend.MaxTokens)
 		case errors.Is(turnErr, loop.ErrStepLimit):
 			_, _ = fmt.Fprintf(stdout, "[turn ended: the limit of %d steps was reached before the model answered]\n", settings.Limits.MaxSteps)
 		case errors.Is(turnErr, context.Canceled):
@@ -158,6 +165,48 @@ func listOrNone(paths []string) string {
 		return "none"
 	}
 	return strings.Join(paths, ", ")
+}
+
+// chunkPrinter prints a streaming reply. Reasoning is set apart from the
+// answer: dimmed on a terminal, between markers otherwise. Everything printed
+// came from the model, so all of it is made visible.
+type chunkPrinter struct {
+	w           io.Writer
+	terminal    bool
+	inReasoning bool
+}
+
+func (p *chunkPrinter) Print(c llm.Chunk) {
+	if c.Reasoning != p.inReasoning {
+		p.inReasoning = c.Reasoning
+		switch {
+		case p.terminal && p.inReasoning:
+			_, _ = io.WriteString(p.w, "\x1b[2m")
+		case p.terminal:
+			_, _ = io.WriteString(p.w, "\x1b[0m\n")
+		case p.inReasoning:
+			_, _ = io.WriteString(p.w, "[thinking]\n")
+		default:
+			_, _ = io.WriteString(p.w, "\n[/thinking]\n")
+		}
+	}
+	_, _ = io.WriteString(p.w, visible(c.Text))
+}
+
+// End closes reasoning a reply stopped in, so nothing after it is dimmed.
+func (p *chunkPrinter) End() {
+	if p.inReasoning {
+		p.Print(llm.Chunk{})
+	}
+}
+
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 // toolLine is what the terminal shows for a handled tool call. Everything in

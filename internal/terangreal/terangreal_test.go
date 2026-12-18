@@ -209,3 +209,20 @@ func TestBuildRegistry(t *testing.T) {
 		})
 	}
 }
+
+func TestCoerceArgs(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{
+		"n":{"type":"integer"},"x":{"type":"number"},"b":{"type":"boolean"},
+		"list":{"type":"array"},"s":{"type":"string"}}}`)
+	for in, want := range map[string]string{
+		`{"n":"3","x":"1.5","b":"true","list":"[1,2]","s":"7"}`: `{"b":true,"list":[1,2],"n":3,"s":"7","x":1.5}`,
+		`{"n":"three"}`: `{"n":"three"}`, // does not parse: left for the tool to refuse
+		`{"n":3}`:       `{"n":3}`,
+		`not json`:      `not json`,
+		`{"other":"1"}`: `{"other":"1"}`,
+	} {
+		if got := string(CoerceArgs(schema, json.RawMessage(in))); got != want {
+			t.Errorf("CoerceArgs(%s) = %s, want %s", in, got, want)
+		}
+	}
+}

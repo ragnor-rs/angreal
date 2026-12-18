@@ -23,7 +23,7 @@ type scripted struct {
 	requests []llm.Request
 }
 
-func (s *scripted) Chat(_ context.Context, req llm.Request, _ func(string)) (llm.Message, error) {
+func (s *scripted) Chat(_ context.Context, req llm.Request, _ func(llm.Chunk)) (llm.Message, error) {
 	s.requests = append(s.requests, req)
 	if len(s.replies) == 0 {
 		return llm.Message{}, errors.New("script exhausted")
@@ -339,5 +339,62 @@ func TestBackendErrorEndsTheTurn(t *testing.T) {
 	f := newFixture(t) // empty script: the backend fails
 	if _, err := f.agent.Turn(t.Context(), "go"); err == nil {
 		t.Fatal("want the backend's error")
+	}
+}
+
+func TestReplyCutAtTheTokenLimitRunsNoToolAndSaysSo(t *testing.T) {
+	cut := toolsReply(call("auto_tool", `{"text":"half`))
+	cut.Content, cut.Truncated = "partial", true
+	f := newFixture(t, cut, llm.Message{Content: "next turn"})
+	got, err := f.agent.Turn(t.Context(), "go")
+	if !errors.Is(err, ErrTruncated) || got != "partial" {
+		t.Fatalf("Turn = %q, %v; want the cut text and ErrTruncated", got, err)
+	}
+	if f.auto.runs != 0 || len(f.logged(t)) != 0 {
+		t.Errorf("a cut reply's tool call ran (runs = %d)", f.auto.runs)
+	}
+	// The cut reply stays in the conversation without its calls, so the next
+	// request carries no call left unanswered.
+	if _, err := f.agent.Turn(t.Context(), "again"); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range f.backend.requests[1].Messages {
+		if len(m.ToolCalls) > 0 {
+			t.Errorf("history carries a call with no result: %+v", m)
+		}
+	}
+}
+
+// typed is a stand-in tool whose schema asks for an integer.
+type typed struct{ got int }
+
+func (*typed) Spec() llm.ToolSpec {
+	return llm.ToolSpec{Name: "typed", Parameters: json.RawMessage(`{"type":"object","properties":{"n":{"type":"integer"}}}`)}
+}
+func (*typed) DefaultPermission() terangreal.Permission { return terangreal.Auto }
+func (t *typed) Run(_ context.Context, args json.RawMessage) (string, error) {
+	var a struct {
+		N int `json:"n"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return "", err
+	}
+	t.got = a.N
+	return "ok", nil
+}
+
+func TestStringValuesAreCoercedToTheSchemaType(t *testing.T) {
+	f := newFixture(t, toolsReply(call("typed", `{"n":"42"}`)), llm.Message{Content: "done"})
+	tool := &typed{}
+	reg, err := terangreal.Build([]terangreal.Tool{tool}, []string{"typed"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.agent.Tools = reg
+	if _, err := f.agent.Turn(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if tool.got != 42 || f.toolResults()[0] != "ok" {
+		t.Errorf("tool got n = %d, result %q; want the string \"42\" run as 42", tool.got, f.toolResults()[0])
 	}
 }
