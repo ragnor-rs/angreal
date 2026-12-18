@@ -1,0 +1,119 @@
+# angreal
+
+A minimal harness for running local LLMs with tools.
+
+In *The Wheel of Time*, an angreal lets a channeler safely draw more of the One Power than they
+could alone. angreal does the same for a local model: it gives it controlled access to tools —
+**ter'angreal** — each of which does one thing, inside the folders and limits you grant.
+
+> Status: early. The core loop and the read-only file tools work; more tools are tracked in the
+> issues.
+
+## What it does
+
+- Talks to a model behind an OpenAI-compatible chat API — [mlx-lm](https://github.com/ml-explore/mlx-lm)'s
+  `mlx_lm.server`, Ollama's `/v1` endpoint, or similar — streaming its replies to your terminal.
+  No API key is sent: angreal is for local servers.
+- Shows the model's reasoning as it streams, dimmed (or between `[thinking]` markers when the
+  output is not a terminal), and never sends it back to the model. A reply the server cut off at
+  `max_tokens` is reported as cut off, and any tool call in it is not run.
+- Lets the model call tools. Today: `read_file` and `list_dir`.
+- Confines every file access to the folders you grant, using Go's `os.Root`, so `..` and symlinks
+  cannot reach outside them. Folders inside other users' homes, or containing them, are refused.
+- Asks you before any tool marked `confirm` runs, and never runs a tool marked `deny`.
+- Caps steps per turn, tool calls per turn, tool output and file reads.
+- Writes every tool call — run, declined, denied, unknown or over a cap — to an audit log, one
+  JSON object per line. If the log cannot be written, the session stops rather than run unlogged.
+
+## Requirements
+
+- Go (the version in `go.mod`)
+- A running model server with an OpenAI-compatible API and a model that supports tool calling.
+  By default angreal talks to `http://127.0.0.1:8080/v1`, where `mlx_lm.server` listens:
+
+  ```sh
+  mlx_lm.server --model <your model> --host 127.0.0.1 --port 8080
+  ```
+
+  For Ollama, set `backend.url` to `http://127.0.0.1:11434/v1` and `model` to the model's name.
+
+## Build and run
+
+```sh
+go build -o angreal ./cmd/angreal
+cd ~/some/project   # the folder you want the model to be able to read
+/path/to/angreal
+```
+
+Type a message and press Enter. Ctrl-C cancels the current turn (including a pending
+confirmation); Ctrl-D quits.
+
+With no settings file, angreal runs on built-in defaults: the local `mlx_lm.server` and whatever
+model it has loaded, `read_file` and `list_dir` only, **read access to the folder you start it
+in**, and nothing writable.
+
+> ⚠️ Don't start angreal from your home folder with the defaults: the model could then read
+> anything in it. Start it in the folder you want it to see, or set `paths.readable`.
+
+## Settings
+
+angreal reads one file, `angreal/settings.toml` in your config folder:
+`$XDG_CONFIG_HOME/angreal/settings.toml`, or `~/.config/angreal/settings.toml` when
+`XDG_CONFIG_HOME` is not set (on macOS too). Every key is optional; anything you leave out keeps its
+default. Unknown or misspelled keys stop angreal at start rather than being ignored. The example
+below shows every key with its default.
+
+```toml
+# Sent with every request. Empty: the server uses the model it has loaded.
+model = ""
+system_prompt = """
+You are a helpful assistant running locally. ...
+"""
+# Where the audit log goes. Default: $XDG_STATE_HOME/angreal/audit.jsonl,
+# or ~/.local/state/angreal/audit.jsonl.
+# log_file = "~/.local/state/angreal/audit.jsonl"
+
+[backend]
+url = "http://127.0.0.1:8080/v1"   # an OpenAI-compatible API root
+max_tokens = 8192
+temperature = 1.0
+top_p = 0.95
+top_k = 20                         # 0 leaves it to the server
+
+[paths]
+# Folders the model may read. Relative paths are taken from the folder angreal
+# is started in; ~ is your home folder. Listing paths here replaces the default.
+readable = ["."]
+writable = []
+
+[limits]
+max_steps = 20                 # model round trips per turn
+max_tool_calls_per_turn = 8
+max_tool_output_bytes = 32768  # at least 256; longer results are cut, and the model is told
+max_read_bytes = 262144        # longer files are cut, and the model is told
+
+[tools]
+enabled = ["read_file", "list_dir"]
+
+[tools.permissions]
+# Override a tool's default permission: "auto", "confirm" or "deny".
+# list_dir = "confirm"
+```
+
+## Reading the audit log
+
+```sh
+jq . ~/.local/state/angreal/audit.jsonl
+jq 'select(.decision != "auto")' ~/.local/state/angreal/audit.jsonl
+```
+
+## Development
+
+```sh
+go test -race ./...
+golangci-lint run
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

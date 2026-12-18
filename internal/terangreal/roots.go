@@ -1,0 +1,83 @@
+package terangreal
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// ErrOutsideRoots is returned for a path that is not inside any granted root.
+var ErrOutsideRoots = errors.New("path is outside the allowed roots")
+
+// Roots is a set of directories a tool may touch. Every access goes through
+// os.Root, which resolves each path component relative to an open directory
+// handle, so neither ".." nor a symlink can leave the root — including a
+// symlink swapped in between a check and the open.
+type Roots struct {
+	dirs []rootDir
+}
+
+type rootDir struct {
+	given string // the path as configured, made absolute
+	real  string // the same path with symlinks resolved
+	root  *os.Root
+}
+
+// OpenRoots opens each directory as a root. Paths must be absolute.
+func OpenRoots(paths []string) (*Roots, error) {
+	rs := &Roots{}
+	for _, p := range paths {
+		if !filepath.IsAbs(p) {
+			_ = rs.Close()
+			return nil, fmt.Errorf("root %q is not absolute", p)
+		}
+		real, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			_ = rs.Close()
+			return nil, fmt.Errorf("root %q: %w", p, err)
+		}
+		r, err := os.OpenRoot(real)
+		if err != nil {
+			_ = rs.Close()
+			return nil, fmt.Errorf("root %q: %w", p, err)
+		}
+		rs.dirs = append(rs.dirs, rootDir{given: filepath.Clean(p), real: real, root: r})
+	}
+	return rs, nil
+}
+
+// Close releases the directory handles.
+func (rs *Roots) Close() error {
+	var errs []error
+	for _, d := range rs.dirs {
+		errs = append(errs, d.root.Close())
+	}
+	rs.dirs = nil
+	return errors.Join(errs...)
+}
+
+// resolve maps a model-supplied path to the root that holds it and the path
+// relative to that root. A relative path is taken relative to the first
+// root. This only chooses a root; os.Root enforces containment on open.
+func (rs *Roots) resolve(name string) (*os.Root, string, error) {
+	if rs == nil || len(rs.dirs) == 0 {
+		return nil, "", errors.New("no roots are granted for this tool")
+	}
+	if name == "" {
+		name = "."
+	}
+	if !filepath.IsAbs(name) {
+		return rs.dirs[0].root, filepath.Clean(name), nil
+	}
+	clean := filepath.Clean(name)
+	for _, d := range rs.dirs {
+		for _, base := range []string{d.real, d.given} {
+			rel, err := filepath.Rel(base, clean)
+			if err == nil && filepath.IsLocal(rel) {
+				return d.root, rel, nil
+			}
+		}
+	}
+	return nil, "", fmt.Errorf("%s: %w", name, ErrOutsideRoots)
+}

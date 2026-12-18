@@ -1,0 +1,197 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// testEnv returns an Env whose config home is a fresh temp dir, and the path
+// the settings file goes at.
+func testEnv(t *testing.T) (Env, string) {
+	t.Helper()
+	env := Env{Home: "/home/u", Dir: "/work", XDGConfigHome: t.TempDir()}
+	return env, Path(env)
+}
+
+func writeSettings(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPathFollowsXDGConfigHome(t *testing.T) {
+	if got := Path(Env{Home: "/home/u"}); got != "/home/u/.config/angreal/settings.toml" {
+		t.Errorf("Path without XDG_CONFIG_HOME = %q", got)
+	}
+	if got := Path(Env{Home: "/home/u", XDGConfigHome: "/cfg"}); got != "/cfg/angreal/settings.toml" {
+		t.Errorf("Path with XDG_CONFIG_HOME = %q", got)
+	}
+}
+
+func TestNoFileMeansBuiltInDefaults(t *testing.T) {
+	env, _ := testEnv(t)
+	s, from, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if from != "" {
+		t.Errorf("read from %q, want the defaults", from)
+	}
+	if strings.Join(s.Tools.Enabled, ",") != "read_file,list_dir" {
+		t.Errorf("default tools = %v", s.Tools.Enabled)
+	}
+	if len(s.Paths.Readable) != 1 || s.Paths.Readable[0] != "/work" {
+		t.Errorf("default readable = %v, want only the startup directory", s.Paths.Readable)
+	}
+	if len(s.Paths.Writable) != 0 {
+		t.Errorf("default writable = %v, want none", s.Paths.Writable)
+	}
+	if s.LogFile != "/home/u/.local/state/angreal/audit.jsonl" {
+		t.Errorf("log file = %q", s.LogFile)
+	}
+}
+
+func TestFileOverridesDefaultsAndResolvesPaths(t *testing.T) {
+	env, path := testEnv(t)
+	env.XDGStateHome = "/state"
+	writeSettings(t, path, `
+model = "other"
+[paths]
+readable = ["~/notes", "/abs/dir", "sub/../other"]
+[tools]
+enabled = ["read_file"]
+`)
+	s, from, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if from != path {
+		t.Errorf("read from %q, want %q", from, path)
+	}
+	want := []string{"/home/u/notes", "/abs/dir", "/work/other"}
+	if strings.Join(s.Paths.Readable, ",") != strings.Join(want, ",") {
+		t.Errorf("readable = %v, want %v: a file's list replaces the default, it does not extend it", s.Paths.Readable, want)
+	}
+	if strings.Join(s.Tools.Enabled, ",") != "read_file" {
+		t.Errorf("enabled = %v", s.Tools.Enabled)
+	}
+	if s.Model != "other" || s.Limits.MaxSteps != 20 || s.Backend.URL != "http://127.0.0.1:8080/v1" || s.Backend.TopK != 20 {
+		t.Errorf("unset keys did not keep their defaults: %+v", s)
+	}
+	if s.LogFile != "/state/angreal/audit.jsonl" {
+		t.Errorf("log file = %q", s.LogFile)
+	}
+}
+
+func TestUnknownKeyIsRefusedByName(t *testing.T) {
+	env, path := testEnv(t)
+	writeSettings(t, path, `
+model = "m"
+[paths]
+writeable = ["/tmp"]
+`)
+	_, _, err := Load(env)
+	if err == nil {
+		t.Fatal("a misspelled key must not be ignored")
+	}
+	if !strings.Contains(err.Error(), `"paths.writeable"`) || !strings.Contains(err.Error(), "line 4") {
+		t.Errorf("error does not name the key and line: %v", err)
+	}
+}
+
+func TestInvalidSettingsAreRefusedNamingTheEntry(t *testing.T) {
+	cases := map[string]struct{ body, names string }{
+		"backend kind":        {"[backend]\nkind = \"ollama\"", "backend.kind"},
+		"zero max tokens":     {"[backend]\nmax_tokens = 0", "backend.max_tokens"},
+		"hot temperature":     {"[backend]\ntemperature = 3.0", "backend.temperature"},
+		"zero top_p":          {"[backend]\ntop_p = 0.0", "backend.top_p"},
+		"negative top_k":      {"[backend]\ntop_k = -1", "backend.top_k"},
+		"bad url":             {"[backend]\nurl = \"localhost:11434\"", "backend.url"},
+		"zero steps":          {"[limits]\nmax_steps = 0", "limits.max_steps"},
+		"negative read cap":   {"[limits]\nmax_read_bytes = -1", "limits.max_read_bytes"},
+		"output cap too low":  {"[limits]\nmax_tool_output_bytes = 10", "limits.max_tool_output_bytes"},
+		"~user home":          {"[paths]\nreadable = [\"~bob/x\"]", "paths.readable"},
+		"other user's home":   {"[paths]\nreadable = [\"/home/bob\"]", "paths.readable"},
+		"inside another home": {"[paths]\nwritable = [\"/home/bob/docs\"]", "paths.writable"},
+		"all homes":           {"[paths]\nreadable = [\"/home\"]", "paths.readable"},
+		"filesystem root":     {"[paths]\nreadable = [\"/\"]", "paths.readable"},
+		"empty readable root": {"[paths]\nreadable = [\"\"]", "paths.readable"},
+		"empty writable root": {"[paths]\nwritable = [\"\"]", "paths.writable"},
+		"wrong type":          {"model = 3", "line 1"},
+		"broken toml":         {"model = ", "line 1"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			env, path := testEnv(t)
+			writeSettings(t, path, c.body)
+			_, _, err := Load(env)
+			if err == nil {
+				t.Fatalf("settings %q loaded, want an error", c.body)
+			}
+			if !strings.Contains(err.Error(), c.names) {
+				t.Errorf("error %q does not name %q", err, c.names)
+			}
+		})
+	}
+}
+
+func TestOwnHomeIsAllowed(t *testing.T) {
+	env, path := testEnv(t)
+	writeSettings(t, path, "[paths]\nreadable = [\"~\", \"/home/u/notes\"]")
+	if _, _, err := Load(env); err != nil {
+		t.Fatalf("the user's own home must be allowed: %v", err)
+	}
+}
+
+func TestSymlinkIntoAnotherHomeIsRefused(t *testing.T) {
+	tmp := t.TempDir()
+	homes := filepath.Join(tmp, "homes")
+	for _, d := range []string{filepath.Join(homes, "u"), filepath.Join(homes, "bob")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(tmp, "innocent")
+	if err := os.Symlink(filepath.Join(homes, "bob"), link); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{Home: filepath.Join(homes, "u"), Dir: tmp, XDGConfigHome: filepath.Join(tmp, "cfg")}
+	writeSettings(t, Path(env), "[paths]\nreadable = [\"innocent\"]")
+	if _, _, err := Load(env); err == nil || !strings.Contains(err.Error(), "another user's home") {
+		t.Fatalf("err = %v, want a refusal of the symlinked home", err)
+	}
+}
+
+func TestPartialFileKeepsTheOtherDefaults(t *testing.T) {
+	env, path := testEnv(t)
+	writeSettings(t, path, "model = \"only-the-model\"\n[tools.permissions]\nlist_dir = \"confirm\"")
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(s.Tools.Enabled, ",") != "read_file,list_dir" {
+		t.Errorf("enabled = %v, want the default tools kept", s.Tools.Enabled)
+	}
+	if len(s.Paths.Readable) != 1 || s.Paths.Readable[0] != "/work" {
+		t.Errorf("readable = %v, want the default root kept", s.Paths.Readable)
+	}
+	if s.Tools.Permissions["list_dir"] != "confirm" {
+		t.Errorf("permissions = %v", s.Tools.Permissions)
+	}
+}
+
+func TestUnreadableSettingsFileIsAnErrorNotDefaults(t *testing.T) {
+	env, path := testEnv(t)
+	if err := os.MkdirAll(path, 0o700); err != nil { // a directory where the file should be
+		t.Fatal(err)
+	}
+	if _, _, err := Load(env); err == nil {
+		t.Fatal("a settings path that cannot be read must not fall back to the defaults")
+	}
+}

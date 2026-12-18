@@ -1,0 +1,400 @@
+package loop
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/ragnor-rs/angreal/internal/audit"
+	"github.com/ragnor-rs/angreal/internal/llm"
+	"github.com/ragnor-rs/angreal/internal/terangreal"
+)
+
+// scripted is a fake backend: it answers each Chat with the next reply and
+// records the request it was sent.
+type scripted struct {
+	replies  []llm.Message
+	requests []llm.Request
+}
+
+func (s *scripted) Chat(_ context.Context, req llm.Request, _ func(llm.Chunk)) (llm.Message, error) {
+	s.requests = append(s.requests, req)
+	if len(s.replies) == 0 {
+		return llm.Message{}, errors.New("script exhausted")
+	}
+	r := s.replies[0]
+	s.replies = s.replies[1:]
+	r.Role = llm.RoleAssistant
+	return r, nil
+}
+
+// echo is a stand-in tool that returns its "text" argument, or fails when
+// asked to.
+type echo struct {
+	name string
+	perm terangreal.Permission
+	runs int
+}
+
+func (e *echo) Spec() llm.ToolSpec {
+	return llm.ToolSpec{Name: e.name, Description: "echo", Parameters: json.RawMessage(`{"type":"object"}`)}
+}
+func (e *echo) DefaultPermission() terangreal.Permission { return e.perm }
+func (e *echo) Run(_ context.Context, args json.RawMessage) (string, error) {
+	e.runs++
+	var a struct {
+		Text string `json:"text"`
+		Fail bool   `json:"fail"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return "", err
+	}
+	if a.Fail {
+		return "", errors.New("boom")
+	}
+	return a.Text, nil
+}
+
+type answer bool
+
+func (a answer) Confirm(context.Context, string, json.RawMessage, string) (bool, error) {
+	return bool(a), nil
+}
+
+func call(name, args string) llm.ToolCall {
+	return llm.ToolCall{Name: name, Arguments: json.RawMessage(args)}
+}
+
+func toolsReply(calls ...llm.ToolCall) llm.Message { return llm.Message{ToolCalls: calls} }
+
+type fixture struct {
+	agent   *Agent
+	backend *scripted
+	auto    *echo
+	confirm *echo
+	deny    *echo
+	logPath string
+}
+
+func newFixture(t *testing.T, replies ...llm.Message) *fixture {
+	t.Helper()
+	f := &fixture{
+		backend: &scripted{replies: replies},
+		auto:    &echo{name: "auto_tool", perm: terangreal.Auto},
+		confirm: &echo{name: "confirm_tool", perm: terangreal.Confirm},
+		deny:    &echo{name: "deny_tool", perm: terangreal.Deny},
+		logPath: filepath.Join(t.TempDir(), "audit.jsonl"),
+	}
+	reg, err := terangreal.Build([]terangreal.Tool{f.auto, f.confirm, f.deny},
+		[]string{"auto_tool", "confirm_tool", "deny_tool"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := audit.Open(f.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	f.agent = &Agent{
+		Backend: f.backend, Model: "m", Tools: reg, Log: log,
+		Limits: Limits{MaxSteps: 5, MaxToolCalls: 3, MaxToolOutputBytes: 1000},
+	}
+	f.agent.SetSystemPrompt("sys")
+	return f
+}
+
+// toolResults returns the content of every tool message in the history the
+// backend was last sent, or of the final history if lastRequest is false.
+func (f *fixture) toolResults() []string {
+	var out []string
+	for _, m := range f.agent.history {
+		if m.Role == llm.RoleTool {
+			out = append(out, m.Content)
+		}
+	}
+	return out
+}
+
+func (f *fixture) logged(t *testing.T) []audit.Entry {
+	t.Helper()
+	file, err := os.Open(f.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	var entries []audit.Entry
+	sc := bufio.NewScanner(file)
+	for sc.Scan() {
+		var e audit.Entry
+		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
+			t.Fatalf("log line is not JSON: %q", sc.Text())
+		}
+		entries = append(entries, e)
+	}
+	return entries
+}
+
+func TestPlainAnswer(t *testing.T) {
+	f := newFixture(t, llm.Message{Content: "hello"})
+	got, err := f.agent.Turn(t.Context(), "hi")
+	if err != nil || got != "hello" {
+		t.Fatalf("Turn = %q, %v", got, err)
+	}
+	req := f.backend.requests[0]
+	if req.Messages[0].Role != llm.RoleSystem || req.Messages[1].Content != "hi" {
+		t.Errorf("conversation sent = %+v", req.Messages)
+	}
+}
+
+func TestToolResultIsFedBackAndLogged(t *testing.T) {
+	f := newFixture(t, toolsReply(call("auto_tool", `{"text":"found it"}`)), llm.Message{Content: "done"})
+	got, err := f.agent.Turn(t.Context(), "look")
+	if err != nil || got != "done" {
+		t.Fatalf("Turn = %q, %v", got, err)
+	}
+	second := f.backend.requests[1].Messages
+	last := second[len(second)-1]
+	if last.Role != llm.RoleTool || last.ToolName != "auto_tool" || last.Content != "found it" {
+		t.Errorf("tool result not fed back: %+v", last)
+	}
+	logs := f.logged(t)
+	if len(logs) != 1 || logs[0].Tool != "auto_tool" || logs[0].Decision != "auto" || logs[0].Output != "found it" {
+		t.Errorf("log = %+v", logs)
+	}
+}
+
+func TestDeniedToolIsNotAdvertisedAndNeverRuns(t *testing.T) {
+	f := newFixture(t, toolsReply(call("deny_tool", `{"text":"x"}`)), llm.Message{Content: "ok"})
+	if _, err := f.agent.Turn(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range f.backend.requests[0].Tools {
+		if s.Name == "deny_tool" {
+			t.Error("a denied tool was advertised to the model")
+		}
+	}
+	if f.deny.runs != 0 {
+		t.Error("a denied tool ran")
+	}
+	if r := f.toolResults(); len(r) != 1 || !strings.HasPrefix(r[0], "error:") {
+		t.Errorf("model was not told the call was refused: %v", r)
+	}
+	if logs := f.logged(t); len(logs) != 1 || logs[0].Decision != "denied" {
+		t.Errorf("log = %+v", logs)
+	}
+}
+
+func TestConfirmGate(t *testing.T) {
+	for name, c := range map[string]struct {
+		confirmer Confirmer
+		runs      int
+		decision  string
+	}{
+		"accepted":     {answer(true), 1, "confirmed"},
+		"declined":     {answer(false), 0, "declined"},
+		"no confirmer": {nil, 0, "declined"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, toolsReply(call("confirm_tool", `{"text":"write"}`)), llm.Message{Content: "ok"})
+			f.agent.Confirm = c.confirmer
+			if _, err := f.agent.Turn(t.Context(), "go"); err != nil {
+				t.Fatal(err)
+			}
+			if f.confirm.runs != c.runs {
+				t.Errorf("runs = %d, want %d", f.confirm.runs, c.runs)
+			}
+			if logs := f.logged(t); len(logs) != 1 || logs[0].Decision != c.decision {
+				t.Errorf("log = %+v, want decision %q", logs, c.decision)
+			}
+		})
+	}
+}
+
+func TestUnknownToolAndToolErrorAreReportedToTheModel(t *testing.T) {
+	f := newFixture(t,
+		toolsReply(call("rm_rf", `{}`), call("auto_tool", `{"fail":true}`)),
+		llm.Message{Content: "ok"})
+	if _, err := f.agent.Turn(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	r := f.toolResults()
+	if len(r) != 2 || !strings.Contains(r[0], "unknown tool") || !strings.Contains(r[1], "boom") {
+		t.Errorf("results = %v", r)
+	}
+	logs := f.logged(t)
+	if len(logs) != 2 || logs[0].Decision != "unknown" || logs[1].Error != "boom" {
+		t.Errorf("log = %+v", logs)
+	}
+}
+
+func TestToolCallCapPerTurn(t *testing.T) {
+	calls := make([]llm.ToolCall, 5)
+	for i := range calls {
+		calls[i] = call("auto_tool", `{"text":"x"}`)
+	}
+	f := newFixture(t, toolsReply(calls...), llm.Message{Content: "ok"})
+	if _, err := f.agent.Turn(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if f.auto.runs != 3 {
+		t.Errorf("runs = %d, want the cap of 3", f.auto.runs)
+	}
+	r := f.toolResults()
+	if len(r) != 5 || !strings.Contains(r[3], "limit") || !strings.Contains(r[4], "limit") {
+		t.Errorf("over-cap calls not reported: %v", r)
+	}
+	over := 0
+	for _, e := range f.logged(t) {
+		if e.Decision == "over_limit" {
+			over++
+		}
+	}
+	if over != 2 {
+		t.Errorf("over-limit calls logged = %d, want 2", over)
+	}
+}
+
+func TestToolCallCapSpansSteps(t *testing.T) {
+	one := toolsReply(call("auto_tool", `{"text":"x"}`), call("auto_tool", `{"text":"x"}`))
+	f := newFixture(t, one, one, llm.Message{Content: "ok"})
+	if _, err := f.agent.Turn(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if f.auto.runs != 3 {
+		t.Errorf("runs = %d, want 3: the cap is per user turn, not per step", f.auto.runs)
+	}
+}
+
+func TestStepLimit(t *testing.T) {
+	loop := toolsReply(call("auto_tool", `{"text":"again"}`))
+	f := newFixture(t, loop, loop, loop, loop, loop, loop)
+	f.agent.Limits.MaxToolCalls = 100
+	if _, err := f.agent.Turn(t.Context(), "go"); !errors.Is(err, ErrStepLimit) {
+		t.Fatalf("err = %v, want ErrStepLimit", err)
+	}
+	if len(f.backend.requests) != 5 {
+		t.Errorf("round trips = %d, want 5", len(f.backend.requests))
+	}
+}
+
+func TestOutputStaysWithinTheCapOnARuneBoundary(t *testing.T) {
+	const capBytes = 61 // leaves an odd number of bytes for 2-byte runes
+	f := newFixture(t, toolsReply(call("auto_tool", `{"text":"`+strings.Repeat("é", 100)+`"}`)), llm.Message{Content: "ok"})
+	f.agent.Limits.MaxToolOutputBytes = capBytes
+	if _, err := f.agent.Turn(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	r := f.toolResults()[0]
+	if len(r) > capBytes {
+		t.Errorf("result is %d bytes, over the cap of %d: %q", len(r), capBytes, r)
+	}
+	if !utf8.ValidString(r) {
+		t.Errorf("result splits a rune: %q", r)
+	}
+	if !strings.HasPrefix(r, "é") || !strings.Contains(r, "[truncated") {
+		t.Errorf("result = %q, want whole runes then a notice saying it was cut", r)
+	}
+}
+
+func TestErrorResultsAreCappedToo(t *testing.T) {
+	const capBytes = 100
+	long := strings.Repeat("x", 1000)
+	f := newFixture(t,
+		toolsReply(call(long, `{}`), call("auto_tool", `{"fail":true,"text":"`+long+`"}`)),
+		llm.Message{Content: "ok"})
+	f.agent.Limits.MaxToolOutputBytes = capBytes
+	if _, err := f.agent.Turn(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range f.toolResults() {
+		if len(r) > capBytes {
+			t.Errorf("result %d is %d bytes, over the cap of %d", i, len(r), capBytes)
+		}
+	}
+}
+
+func TestAuditWriteFailureEndsTheTurn(t *testing.T) {
+	f := newFixture(t,
+		toolsReply(call("auto_tool", `{"text":"a"}`), call("auto_tool", `{"text":"b"}`)),
+		llm.Message{Content: "ok"})
+	if err := f.agent.Log.Close(); err != nil { // every later write fails
+		t.Fatal(err)
+	}
+	_, err := f.agent.Turn(t.Context(), "go")
+	if !errors.Is(err, ErrAudit) {
+		t.Fatalf("err = %v, want ErrAudit", err)
+	}
+	if f.auto.runs != 1 {
+		t.Errorf("runs = %d: a call ran after the audit log had already failed", f.auto.runs)
+	}
+}
+
+func TestBackendErrorEndsTheTurn(t *testing.T) {
+	f := newFixture(t) // empty script: the backend fails
+	if _, err := f.agent.Turn(t.Context(), "go"); err == nil {
+		t.Fatal("want the backend's error")
+	}
+}
+
+func TestReplyCutAtTheTokenLimitRunsNoToolAndSaysSo(t *testing.T) {
+	cut := toolsReply(call("auto_tool", `{"text":"half`))
+	cut.Content, cut.Truncated = "partial", true
+	f := newFixture(t, cut, llm.Message{Content: "next turn"})
+	got, err := f.agent.Turn(t.Context(), "go")
+	if !errors.Is(err, ErrTruncated) || got != "partial" {
+		t.Fatalf("Turn = %q, %v; want the cut text and ErrTruncated", got, err)
+	}
+	if f.auto.runs != 0 || len(f.logged(t)) != 0 {
+		t.Errorf("a cut reply's tool call ran (runs = %d)", f.auto.runs)
+	}
+	// The cut reply stays in the conversation without its calls, so the next
+	// request carries no call left unanswered.
+	if _, err := f.agent.Turn(t.Context(), "again"); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range f.backend.requests[1].Messages {
+		if len(m.ToolCalls) > 0 {
+			t.Errorf("history carries a call with no result: %+v", m)
+		}
+	}
+}
+
+// typed is a stand-in tool whose schema asks for an integer.
+type typed struct{ got int }
+
+func (*typed) Spec() llm.ToolSpec {
+	return llm.ToolSpec{Name: "typed", Parameters: json.RawMessage(`{"type":"object","properties":{"n":{"type":"integer"}}}`)}
+}
+func (*typed) DefaultPermission() terangreal.Permission { return terangreal.Auto }
+func (t *typed) Run(_ context.Context, args json.RawMessage) (string, error) {
+	var a struct {
+		N int `json:"n"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return "", err
+	}
+	t.got = a.N
+	return "ok", nil
+}
+
+func TestStringValuesAreCoercedToTheSchemaType(t *testing.T) {
+	f := newFixture(t, toolsReply(call("typed", `{"n":"42"}`)), llm.Message{Content: "done"})
+	tool := &typed{}
+	reg, err := terangreal.Build([]terangreal.Tool{tool}, []string{"typed"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.agent.Tools = reg
+	if _, err := f.agent.Turn(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if tool.got != 42 || f.toolResults()[0] != "ok" {
+		t.Errorf("tool got n = %d, result %q; want the string \"42\" run as 42", tool.got, f.toolResults()[0])
+	}
+}

@@ -1,0 +1,290 @@
+// Command angreal runs a local model with tools in a terminal session.
+//
+// It reads its settings from settings.toml in angreal's folder of the XDG
+// config home, or runs on built-in defaults when there is no such file.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"time"
+
+	"github.com/ragnor-rs/angreal/internal/audit"
+	"github.com/ragnor-rs/angreal/internal/config"
+	"github.com/ragnor-rs/angreal/internal/llm"
+	"github.com/ragnor-rs/angreal/internal/llm/openai"
+	"github.com/ragnor-rs/angreal/internal/loop"
+	"github.com/ragnor-rs/angreal/internal/terangreal"
+)
+
+func main() {
+	if len(os.Args) > 1 {
+		fmt.Fprintln(os.Stderr, "angreal takes no arguments; its settings live in", settingsHint())
+		os.Exit(2)
+	}
+	if err := run(os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "angreal:", err)
+		os.Exit(1)
+	}
+}
+
+func settingsHint() string {
+	env, err := config.ProcessEnv()
+	if err != nil {
+		return "angreal/settings.toml in the XDG config home"
+	}
+	return config.Path(env)
+}
+
+func run(stdin io.Reader, stdout io.Writer) error {
+	env, err := config.ProcessEnv()
+	if err != nil {
+		return err
+	}
+	settings, from, err := config.Load(env)
+	if err != nil {
+		return err
+	}
+
+	readable, err := terangreal.OpenRoots(settings.Paths.Readable)
+	if err != nil {
+		return fmt.Errorf("paths.readable: %w", err)
+	}
+	defer func() { _ = readable.Close() }()
+	writable, err := terangreal.OpenRoots(settings.Paths.Writable)
+	if err != nil {
+		return fmt.Errorf("paths.writable: %w", err)
+	}
+	defer func() { _ = writable.Close() }()
+
+	tools, err := terangreal.Build(
+		terangreal.Builtins(terangreal.Env{Readable: readable, Writable: writable, MaxReadBytes: settings.Limits.MaxReadBytes}),
+		settings.Tools.Enabled, settings.Tools.Permissions)
+	if err != nil {
+		return fmt.Errorf("tools: %w", err)
+	}
+
+	log, err := audit.Open(settings.LogFile)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = log.Close() }()
+
+	b := settings.Backend
+	client := openai.New(b.URL, openai.Sampling{MaxTokens: b.MaxTokens, Temperature: b.Temperature, TopP: b.TopP, TopK: b.TopK})
+	checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	err = client.Check(checkCtx)
+	cancel()
+	if err != nil {
+		return err
+	}
+
+	in := newLineReader(stdin)
+	printer := &chunkPrinter{w: stdout, terminal: isTerminal(stdout)}
+	agent := &loop.Agent{
+		Backend: client,
+		Model:   settings.Model,
+		Tools:   tools,
+		Confirm: &terminalConfirmer{in: in, out: stdout},
+		Log:     log,
+		Limits: loop.Limits{
+			MaxSteps:           settings.Limits.MaxSteps,
+			MaxToolCalls:       settings.Limits.MaxToolCallsPerTurn,
+			MaxToolOutputBytes: settings.Limits.MaxToolOutputBytes,
+		},
+		OnChunk: printer.Print,
+		OnTool: func(call llm.ToolCall, decision string) {
+			printer.End()
+			_, _ = io.WriteString(stdout, toolLine(call, decision))
+		},
+	}
+	agent.SetSystemPrompt(settings.SystemPrompt)
+
+	banner(stdout, settings, from)
+	for {
+		_, _ = fmt.Fprint(stdout, "\n> ")
+		line, err := in.next(context.Background())
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		input := strings.TrimSpace(line)
+		if input == "" {
+			if errors.Is(err, io.EOF) {
+				_, _ = fmt.Fprintln(stdout)
+				return nil
+			}
+			continue
+		}
+
+		turnCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		_, turnErr := agent.Turn(turnCtx, input)
+		stop()
+		printer.End()
+		_, _ = fmt.Fprintln(stdout)
+		switch {
+		case turnErr == nil:
+		case errors.Is(turnErr, loop.ErrTruncated):
+			_, _ = fmt.Fprintf(stdout, "[reply cut off: the server stopped it at max_tokens (%d); tool calls in it did not run]\n", settings.Backend.MaxTokens)
+		case errors.Is(turnErr, loop.ErrStepLimit):
+			_, _ = fmt.Fprintf(stdout, "[turn ended: the limit of %d steps was reached before the model answered]\n", settings.Limits.MaxSteps)
+		case errors.Is(turnErr, context.Canceled):
+			_, _ = fmt.Fprintln(stdout, "[turn cancelled]")
+		case errors.Is(turnErr, loop.ErrAudit):
+			return turnErr // nothing more may run unlogged
+		default:
+			_, _ = fmt.Fprintf(stdout, "[error: %s]\n", visible(turnErr.Error()))
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+	}
+}
+
+func banner(w io.Writer, s *config.Settings, from string) {
+	source := "built-in defaults (no settings file)"
+	if from != "" {
+		source = from
+	}
+	model := s.Model
+	if model == "" {
+		model = "whatever the server has loaded"
+	}
+	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nreadable: %s\nwritable: %s\naudit log: %s\nCtrl-C cancels a turn, Ctrl-D quits.\n",
+		model, s.Backend.URL, source, listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), s.LogFile)
+}
+
+func listOrNone(paths []string) string {
+	if len(paths) == 0 {
+		return "none"
+	}
+	return strings.Join(paths, ", ")
+}
+
+// chunkPrinter prints a streaming reply. Reasoning is set apart from the
+// answer: dimmed on a terminal, between markers otherwise. Everything printed
+// came from the model, so all of it is made visible.
+type chunkPrinter struct {
+	w           io.Writer
+	terminal    bool
+	inReasoning bool
+}
+
+func (p *chunkPrinter) Print(c llm.Chunk) {
+	if c.Reasoning != p.inReasoning {
+		p.inReasoning = c.Reasoning
+		switch {
+		case p.terminal && p.inReasoning:
+			_, _ = io.WriteString(p.w, "\x1b[2m")
+		case p.terminal:
+			_, _ = io.WriteString(p.w, "\x1b[0m\n")
+		case p.inReasoning:
+			_, _ = io.WriteString(p.w, "[thinking]\n")
+		default:
+			_, _ = io.WriteString(p.w, "\n[/thinking]\n")
+		}
+	}
+	_, _ = io.WriteString(p.w, visible(c.Text))
+}
+
+// End closes reasoning a reply stopped in, so nothing after it is dimmed.
+func (p *chunkPrinter) End() {
+	if p.inReasoning {
+		p.Print(llm.Chunk{})
+	}
+}
+
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+// toolLine is what the terminal shows for a handled tool call. Everything in
+// it but the decision came from the model, so all of it is made visible.
+func toolLine(call llm.ToolCall, decision string) string {
+	return fmt.Sprintf("\n[%s %s: %s]\n", visible(call.Name), visible(string(call.Arguments)), decision)
+}
+
+// lineReader reads stdin on one goroutine for the whole session, so that a
+// prompt can stop waiting (on Ctrl-C) without leaving a reader behind that
+// would swallow the next line typed.
+type lineReader struct {
+	lines chan lineResult
+}
+
+type lineResult struct {
+	line string
+	err  error
+}
+
+func newLineReader(r io.Reader) *lineReader {
+	lr := &lineReader{lines: make(chan lineResult)}
+	go func() {
+		br := bufio.NewReader(r)
+		for {
+			line, err := br.ReadString('\n')
+			lr.lines <- lineResult{line, err}
+			if err != nil {
+				close(lr.lines)
+				return
+			}
+		}
+	}()
+	return lr
+}
+
+// next returns the next line, or ctx's error if ctx ends first. After end of
+// input it keeps returning io.EOF.
+func (lr *lineReader) next(ctx context.Context) (string, error) {
+	select {
+	case res, ok := <-lr.lines:
+		if !ok {
+			return "", io.EOF
+		}
+		return res.line, res.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// terminalConfirmer asks on the terminal. Only "y" or "yes" allows the call;
+// anything else, end of input included, declines it, and a cancelled turn
+// stops the question.
+type terminalConfirmer struct {
+	in  *lineReader
+	out io.Writer
+}
+
+func (c *terminalConfirmer) Confirm(ctx context.Context, tool string, args json.RawMessage, preview string) (bool, error) {
+	_, _ = fmt.Fprintf(c.out, "\n%s wants to run with arguments:\n  %s\n", visible(tool), visible(string(args)))
+	if preview != "" {
+		_, _ = fmt.Fprintf(c.out, "%s\n", visible(preview))
+	}
+	_, _ = fmt.Fprint(c.out, "Allow? [y/N] ")
+	answer, err := c.in.next(ctx)
+	if errors.Is(err, io.EOF) {
+		// End of input is not a yes.
+		_, _ = fmt.Fprintln(c.out)
+		return false, nil
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(c.out)
+		return false, err
+	}
+	switch strings.ToLower(strings.TrimSpace(answer)) {
+	case "y", "yes":
+		return true, nil
+	default:
+		return false, nil
+	}
+}
