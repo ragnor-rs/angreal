@@ -15,7 +15,12 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   `mlx_lm.server`, Ollama's `/v1` endpoint, or similar — streaming its replies to your terminal.
   No API key is sent: angreal is for local servers.
 - Shows the model's reasoning as it streams, dimmed (or between `[thinking]` markers when the
-  output is not a terminal), and never sends it back to the model. A reply the server cut off at
+  output is not a terminal), or hides it behind a `[thinking…]` sign, and never sends it back to
+  the model. How hard the model reasons, including not at all, is a setting. Reasoning is known
+  as such when the server sends it in a field of its own (as `mlx_lm.server` does) or opens it
+  with `<think>`; reasoning streamed after a `<think>` the chat template left in the prompt is
+  only known once `</think>` arrives, so it is shown as plain text up to there, then dropped
+  from what is sent back. A reply the server cut off at
   `max_tokens` is reported as cut off, and any tool call in it is not run.
 - Lets the model call tools. Today: `read_file` and `list_dir`.
 - Confines every file access to the folders you grant, using Go's `os.Root`, so `..` and symlinks
@@ -79,6 +84,9 @@ max_tokens = 8192
 temperature = 1.0
 top_p = 0.95
 top_k = 20                         # 0 leaves it to the server
+# Sent to the chat template: "xhigh", "high", "low" or "off" ("off" also sends
+# enable_thinking = false). Left out, the server's default applies.
+# reasoning_effort = "low"
 
 [paths]
 # Folders the model may read. Relative paths are taken from the folder angreal
@@ -91,6 +99,9 @@ max_steps = 20                 # model round trips per turn
 max_tool_calls_per_turn = 8
 max_tool_output_bytes = 32768  # at least 256; longer results are cut, and the model is told
 max_read_bytes = 262144        # longer files are cut, and the model is told
+
+[display]
+reasoning = "dimmed"           # or "hidden": a [thinking…] sign instead of the reasoning
 
 [tools]
 enabled = ["read_file", "list_dir"]

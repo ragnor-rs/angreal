@@ -123,6 +123,9 @@ func TestInvalidSettingsAreRefusedNamingTheEntry(t *testing.T) {
 		"filesystem root":     {"[paths]\nreadable = [\"/\"]", "paths.readable"},
 		"empty readable root": {"[paths]\nreadable = [\"\"]", "paths.readable"},
 		"empty writable root": {"[paths]\nwritable = [\"\"]", "paths.writable"},
+		"reasoning effort":    {"[backend]\nreasoning_effort = \"medium\"", "backend.reasoning_effort must be one of xhigh, high, low, off"},
+		"reasoning display":   {"[display]\nreasoning = \"shown\"", "display.reasoning must be one of dimmed, hidden"},
+		"empty display":       {"[display]\nreasoning = \"\"", "display.reasoning"},
 		"wrong type":          {"model = 3", "line 1"},
 		"broken toml":         {"model = ", "line 1"},
 	}
@@ -193,5 +196,30 @@ func TestUnreadableSettingsFileIsAnErrorNotDefaults(t *testing.T) {
 	}
 	if _, _, err := Load(env); err == nil {
 		t.Fatal("a settings path that cannot be read must not fall back to the defaults")
+	}
+}
+
+func TestReasoningSettings(t *testing.T) {
+	env, _ := testEnv(t)
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Display.Reasoning != "dimmed" || s.Backend.ReasoningEffort != "" {
+		t.Errorf("defaults: display %q, effort %q; want dimmed and none (the server's default)", s.Display.Reasoning, s.Backend.ReasoningEffort)
+	}
+
+	for _, effort := range []string{"xhigh", "high", "low", "off"} {
+		for _, display := range []string{"dimmed", "hidden"} {
+			env, path := testEnv(t)
+			writeSettings(t, path, "[backend]\nreasoning_effort = \""+effort+"\"\n[display]\nreasoning = \""+display+"\"\n")
+			s, _, err := Load(env)
+			if err != nil {
+				t.Fatalf("effort %q, display %q refused: %v", effort, display, err)
+			}
+			if s.Backend.ReasoningEffort != effort || s.Display.Reasoning != display {
+				t.Errorf("loaded effort %q, display %q; want %q, %q", s.Backend.ReasoningEffort, s.Display.Reasoning, effort, display)
+			}
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -27,6 +28,7 @@ type Settings struct {
 	Paths        Paths   `toml:"paths"`
 	Limits       Limits  `toml:"limits"`
 	Tools        Tools   `toml:"tools"`
+	Display      Display `toml:"display"`
 }
 
 // Backend says which OpenAI-compatible server to talk to and how to sample.
@@ -36,7 +38,24 @@ type Backend struct {
 	Temperature float64 `toml:"temperature"`
 	TopP        float64 `toml:"top_p"`
 	TopK        int     `toml:"top_k"`
+	// ReasoningEffort is sent to the chat template as reasoning_effort; "off"
+	// also turns thinking off. Empty sends nothing and the server's default
+	// applies.
+	ReasoningEffort string `toml:"reasoning_effort"`
 }
+
+// Display says how replies are shown on the terminal.
+type Display struct {
+	// Reasoning is "dimmed" (shown set apart from the answer) or "hidden"
+	// (replaced by a sign that the model is thinking).
+	Reasoning string `toml:"reasoning"`
+}
+
+// The values reasoning settings accept.
+var (
+	ReasoningEfforts  = []string{"xhigh", "high", "low", "off"}
+	ReasoningDisplays = []string{"dimmed", "hidden"}
+)
 
 // Paths are the directories tools may touch.
 type Paths struct {
@@ -87,7 +106,8 @@ func Defaults() Settings {
 			MaxToolOutputBytes:  32 << 10,
 			MaxReadBytes:        256 << 10,
 		},
-		Tools: Tools{Enabled: []string{"read_file", "list_dir"}},
+		Tools:   Tools{Enabled: []string{"read_file", "list_dir"}},
+		Display: Display{Reasoning: "dimmed"},
 	}
 }
 
@@ -298,6 +318,14 @@ func (s *Settings) validate() error {
 	}
 	if b.TopK < 0 {
 		errs = append(errs, fmt.Errorf("backend.top_k must not be negative (0 leaves it to the server), got %d", b.TopK))
+	}
+	if b.ReasoningEffort != "" && !slices.Contains(ReasoningEfforts, b.ReasoningEffort) {
+		errs = append(errs, fmt.Errorf("backend.reasoning_effort must be one of %s, or left out for the server's default; got %q",
+			strings.Join(ReasoningEfforts, ", "), b.ReasoningEffort))
+	}
+	if !slices.Contains(ReasoningDisplays, s.Display.Reasoning) {
+		errs = append(errs, fmt.Errorf("display.reasoning must be one of %s; got %q",
+			strings.Join(ReasoningDisplays, ", "), s.Display.Reasoning))
 	}
 	l := s.Limits
 	for name, v := range map[string]int64{

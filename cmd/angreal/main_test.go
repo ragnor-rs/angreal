@@ -105,3 +105,25 @@ func TestReasoningIsPrintedApartFromTheAnswer(t *testing.T) {
 		t.Errorf("printed %q, want dimmed reasoning with the model's own escape made visible", got)
 	}
 }
+
+func TestHiddenReasoningShowsOnlyASign(t *testing.T) {
+	for _, terminal := range []bool{false, true} {
+		var out strings.Builder
+		p := &chunkPrinter{w: &out, terminal: terminal, hide: true}
+		p.Print(llm.Chunk{Text: "secret plan", Reasoning: true})
+		p.Print(llm.Chunk{Text: " more", Reasoning: true})
+		p.Print(llm.Chunk{Text: "answer"})
+		p.Print(llm.Chunk{Text: "second thought", Reasoning: true})
+		p.End()
+		got := out.String()
+		if strings.Contains(got, "secret") || strings.Contains(got, "more") || strings.Contains(got, "second") {
+			t.Errorf("terminal %v: hidden reasoning was printed: %q", terminal, got)
+		}
+		if strings.Count(got, thinkingSign) != 2 || !strings.Contains(got, "answer") {
+			t.Errorf("terminal %v: printed %q, want one thinking sign per stretch of reasoning, and the answer", terminal, got)
+		}
+		if terminal && (strings.Count(got, "\x1b[2m") != strings.Count(got, "\x1b[0m") || !strings.HasSuffix(got, "\x1b[0m\n")) {
+			t.Errorf("printed %q, want the dim styling ended before the answer and at the end", got)
+		}
+	}
+}
