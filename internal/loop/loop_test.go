@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -56,7 +58,7 @@ func (e *echo) Run(_ context.Context, args json.RawMessage) (string, error) {
 		return "", err
 	}
 	if a.Fail {
-		return "", errors.New("boom")
+		return "", errors.New("boom" + a.Text) // quotes the text, so an error can run long
 	}
 	return a.Text, nil
 }
@@ -316,6 +318,77 @@ func TestErrorResultsAreCappedToo(t *testing.T) {
 		if len(r) > capBytes {
 			t.Errorf("result %d is %d bytes, over the cap of %d", i, len(r), capBytes)
 		}
+		checkNotice(t, r, -1)
+	}
+}
+
+// noticeRE matches the notice truncate appends: the bytes shown, then the
+// original total.
+var noticeRE = regexp.MustCompile(`\n\[truncated: showing the first (\d+) of (\d+) bytes\]$`)
+
+// checkNotice asserts that r ends in the notice, that its shown count is the
+// number of bytes before it, and, where total is not negative, that its total
+// is total.
+func checkNotice(t *testing.T, r string, total int) {
+	t.Helper()
+	m := noticeRE.FindStringSubmatchIndex(r)
+	if m == nil {
+		t.Errorf("result does not end in the notice: %q", r)
+		return
+	}
+	shown, _ := strconv.Atoi(r[m[2]:m[3]])
+	gotTotal, _ := strconv.Atoi(r[m[4]:m[5]])
+	if shown != m[0] {
+		t.Errorf("notice says %d bytes are shown, but %d come before it", shown, m[0])
+	}
+	if total >= 0 && gotTotal != total {
+		t.Errorf("notice gives a total of %d bytes, want %d", gotTotal, total)
+	}
+}
+
+func TestTruncateNoticeWording(t *testing.T) {
+	got := truncate(strings.Repeat("a", 82053), 32768)
+	want := strings.Repeat("a", 32716) + "\n[truncated: showing the first 32716 of 82053 bytes]"
+	if got != want {
+		t.Errorf("truncate ended in %q, want %q", got[len(got)-60:], want[len(want)-60:])
+	}
+}
+
+func TestTruncateShowsWhatItSays(t *testing.T) {
+	cases := map[string]struct {
+		s        string
+		maxBytes int
+	}{
+		"ascii, default cap":            {strings.Repeat("a", 82053), 32768},
+		"two-byte runes at the cut":     {strings.Repeat("é", 1000), 257},
+		"three-byte runes at the cut":   {strings.Repeat("€", 1000), 256},
+		"four-byte runes at the cut":    {strings.Repeat("😀", 1000), 259},
+		"shown count gains a digit":     {strings.Repeat("a", 2000), 145}, // 99 or 100 bytes shown
+		"shown count loses a digit":     {strings.Repeat("a", 2000), 1046},
+		"just over the cap":             {strings.Repeat("a", 257), 256},
+		"multi-byte, just over the cap": {strings.Repeat("é", 129), 256},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := truncate(c.s, c.maxBytes)
+			if len(r) > c.maxBytes {
+				t.Errorf("result is %d bytes, over the cap of %d", len(r), c.maxBytes)
+			}
+			if !utf8.ValidString(r) {
+				t.Errorf("result splits a rune: %q", r)
+			}
+			checkNotice(t, r, len(c.s))
+			if m := noticeRE.FindStringIndex(r); m != nil && !strings.HasPrefix(c.s, r[:m[0]]) {
+				t.Error("the shown bytes are not the start of the original output")
+			}
+		})
+	}
+}
+
+func TestTruncateLeavesOutputWithinTheCapAlone(t *testing.T) {
+	s := strings.Repeat("é", 128) // exactly 256 bytes
+	if got := truncate(s, 256); got != s {
+		t.Errorf("output at the cap was changed: %q", got)
 	}
 }
 
