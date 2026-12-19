@@ -286,37 +286,42 @@ func TestReasoningEffortIsSentAsChatTemplateArguments(t *testing.T) {
 // inline with the opening tag left in the prompt.
 func TestReasoningIsNeverSentBack(t *testing.T) {
 	call := `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read_file","arguments":"{}"}}]}}]}`
-	for name, first := range map[string]string{
+	cases := map[string]string{
 		"field":    sse(`{"choices":[{"delta":{"reasoning":"THOUGHT "}}]}`, delta("Checking."), call, "[DONE]"),
 		"tagged":   sse(delta("<think>THOUGHT</think>Checking."), call, "[DONE]"),
 		"untagged": sse(delta("THOUGHT</think>Checking."), call, "[DONE]"),
-	} {
-		replies := []string{first, sse(delta("done"), "[DONE]")}
-		var bodies []string
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			raw, _ := io.ReadAll(r.Body)
-			bodies = append(bodies, string(raw))
-			_, _ = io.WriteString(w, replies[len(bodies)-1])
-		}))
-		c := New(srv.URL+"/v1", Sampling{})
+	}
+	for _, effort := range []string{"", "low"} {
+		for kind, first := range cases {
+			name := kind + ", effort " + effort
+			replies := []string{first, sse(delta("done"), "[DONE]")}
+			var bodies []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				bodies = append(bodies, string(raw))
+				_, _ = io.WriteString(w, replies[len(bodies)-1])
+			}))
+			c := New(srv.URL+"/v1", Sampling{ReasoningEffort: effort})
 
-		history := []llm.Message{{Role: llm.RoleUser, Content: "q"}}
-		reply, err := c.Chat(t.Context(), llm.Request{Messages: history}, nil)
-		if err == nil {
-			history = append(history, reply, llm.Message{Role: llm.RoleTool, ToolCallID: "c1", Content: "x"})
-			_, err = c.Chat(t.Context(), llm.Request{Messages: history}, nil)
-		}
-		srv.Close()
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
+			history := []llm.Message{{Role: llm.RoleUser, Content: "q"}}
+			reply, err := c.Chat(t.Context(), llm.Request{Messages: history}, nil)
+			if err == nil {
+				history = append(history, reply, llm.Message{Role: llm.RoleTool, ToolCallID: "c1", Content: "x"})
+				_, err = c.Chat(t.Context(), llm.Request{Messages: history}, nil)
+			}
+			srv.Close()
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
 
-		sent := bodies[1]
-		if strings.Contains(sent, "THOUGHT") || strings.Contains(sent, "think>") || strings.Contains(sent, "reasoning") {
-			t.Errorf("%s: reasoning was sent back: %s", name, sent)
-		}
-		if !strings.Contains(sent, `"content":"Checking."`) || !strings.Contains(sent, `"id":"c1"`) {
-			t.Errorf("%s: the answer and the tool call must still be sent back: %s", name, sent)
+			sent := bodies[1]
+			if strings.Contains(sent, "THOUGHT") || strings.Contains(sent, "think>") ||
+				strings.Contains(sent, `"reasoning":`) || strings.Contains(sent, `"reasoning_content":`) {
+				t.Errorf("%s: reasoning was sent back: %s", name, sent)
+			}
+			if !strings.Contains(sent, `"content":"Checking."`) || !strings.Contains(sent, `"id":"c1"`) {
+				t.Errorf("%s: the answer and the tool call must still be sent back: %s", name, sent)
+			}
 		}
 	}
 }

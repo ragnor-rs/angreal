@@ -16,7 +16,11 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   No API key is sent: angreal is for local servers.
 - Shows the model's reasoning as it streams, dimmed (or between `[thinking]` markers when the
   output is not a terminal), or hides it behind a `[thinking…]` sign, and never sends it back to
-  the model. How hard the model reasons, including not at all, is a setting. A reply the server cut off at
+  the model. How hard the model reasons, including not at all, is a setting. Reasoning is known
+  as such when the server sends it in a field of its own (as `mlx_lm.server` does) or opens it
+  with `<think>`; reasoning streamed after a `<think>` the chat template left in the prompt is
+  only known once `</think>` arrives, so it is shown as plain text up to there, then dropped
+  from what is sent back. A reply the server cut off at
   `max_tokens` is reported as cut off, and any tool call in it is not run.
 - Lets the model call tools. Today: `read_file` and `list_dir`.
 - Confines every file access to the folders you grant, using Go's `os.Root`, so `..` and symlinks

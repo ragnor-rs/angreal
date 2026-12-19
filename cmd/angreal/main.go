@@ -178,8 +178,10 @@ func listOrNone(paths []string) string {
 // chunkPrinter prints a streaming reply. Reasoning is set apart from the
 // answer: dimmed on a terminal, between markers otherwise. With hide set, the
 // reasoning itself is not printed, only a sign that the model is thinking, so
-// a long silence is not taken for a hang. Everything printed came from the
-// model, so all of it is made visible.
+// a long silence is not taken for a hang. Only chunks the backend marks as
+// reasoning are set apart: reasoning streamed with no opening tag is not known
+// for reasoning until its closing tag, so it reaches here as answer text.
+// Everything printed came from the model, so all of it is made visible.
 type chunkPrinter struct {
 	w           io.Writer
 	terminal    bool
