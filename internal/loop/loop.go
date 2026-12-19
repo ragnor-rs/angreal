@@ -180,20 +180,41 @@ func (a *Agent) logCall(call llm.ToolCall, decision, out string, err error) erro
 }
 
 // truncate caps s at maxBytes, notice included, without splitting a UTF-8
-// sequence. Settings refuse a cap too small to hold the notice; were one
-// given anyway, the text is cut to the cap with no notice.
+// sequence. The notice gives the bytes shown and the original total, so the
+// model cannot take the total for the point the text was cut at. Settings
+// refuse a cap too small to hold the notice; were one given anyway, the text
+// is cut to the cap with no notice.
 func truncate(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
 	}
-	notice := fmt.Sprintf("\n[truncated: output was %d bytes]", len(s))
-	budget := maxBytes - len(notice)
-	if budget < 0 {
-		notice, budget = "", maxBytes
+	// The notice's length depends on the number it reports, so look for the
+	// cut that fits beside a notice reporting that same cut. Each pass can
+	// only lower the cut, so the loop ends. Where the shown count drops a
+	// digit on the way, the shorter notice can leave a byte unused.
+	cut := maxBytes
+	for {
+		notice := truncationNotice(cut, len(s))
+		budget := maxBytes - len(notice)
+		if budget < 0 {
+			return s[:runeStart(s, maxBytes)]
+		}
+		next := runeStart(s, min(cut, budget))
+		if next == cut {
+			return s[:cut] + notice
+		}
+		cut = next
 	}
-	cut := budget
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
+}
+
+func truncationNotice(shown, total int) string {
+	return fmt.Sprintf("\n[truncated: showing the first %d of %d bytes]", shown, total)
+}
+
+// runeStart moves i back to the start of the UTF-8 sequence it falls in.
+func runeStart(s string, i int) int {
+	for i > 0 && i < len(s) && !utf8.RuneStart(s[i]) {
+		i--
 	}
-	return s[:cut] + notice
+	return i
 }
