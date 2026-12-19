@@ -363,8 +363,8 @@ func TestTruncateShowsWhatItSays(t *testing.T) {
 		"two-byte runes at the cut":     {strings.Repeat("é", 1000), 257},
 		"three-byte runes at the cut":   {strings.Repeat("€", 1000), 256},
 		"four-byte runes at the cut":    {strings.Repeat("😀", 1000), 259},
-		"shown count gains a digit":     {strings.Repeat("a", 2000), 145}, // 99 or 100 bytes shown
-		"shown count loses a digit":     {strings.Repeat("a", 2000), 1046},
+		"shown count drops below 100":   {strings.Repeat("a", 2000), 148},
+		"shown count drops below 1000":  {strings.Repeat("a", 2000), 1046},
 		"just over the cap":             {strings.Repeat("a", 257), 256},
 		"multi-byte, just over the cap": {strings.Repeat("é", 129), 256},
 	}
@@ -382,6 +382,25 @@ func TestTruncateShowsWhatItSays(t *testing.T) {
 				t.Error("the shown bytes are not the start of the original output")
 			}
 		})
+	}
+}
+
+// The notice is 46 bytes plus the digits of the shown count when the total
+// has four digits, so these counts follow from the wording alone. Where the
+// shown count drops a digit, the cut settles with a byte to spare.
+func TestTruncateShownCountAtDigitBoundaries(t *testing.T) {
+	s := strings.Repeat("a", 2000)
+	cases := []struct{ maxBytes, shown int }{
+		{148, 99},   // 148 with a 3-digit notice leaves 99; 99's notice is a byte shorter
+		{145, 96},   // 145 leaves 96, and 96 + 48 = 144 fits
+		{1046, 996}, // 1046 with a 4-digit notice leaves 996
+		{1050, 1000},
+	}
+	for _, c := range cases {
+		m := noticeRE.FindStringSubmatchIndex(truncate(s, c.maxBytes))
+		if m == nil || m[0] != c.shown {
+			t.Errorf("cap %d: want %d bytes shown, got notice at %v", c.maxBytes, c.shown, m)
+		}
 	}
 }
 

@@ -190,7 +190,8 @@ func truncate(s string, maxBytes int) string {
 	}
 	// The notice's length depends on the number it reports, so look for the
 	// cut that fits beside a notice reporting that same cut. Each pass can
-	// only lower the cut, so the loop ends.
+	// only lower the cut, so the loop ends. Where the shown count drops a
+	// digit on the way, the shorter notice can leave a byte unused.
 	cut := maxBytes
 	for {
 		notice := truncationNotice(cut, len(s))
