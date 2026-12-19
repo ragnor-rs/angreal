@@ -27,6 +27,10 @@ type Sampling struct {
 	Temperature float64
 	TopP        float64
 	TopK        int
+	// ReasoningEffort is passed to the chat template as reasoning_effort.
+	// "off" also sends enable_thinking=false, which mlx_lm.server otherwise
+	// sets to true. Empty sends no template arguments at all.
+	ReasoningEffort string
 }
 
 // Client talks to one server.
@@ -82,6 +86,8 @@ type chatRequest struct {
 	Temperature float64       `json:"temperature"`
 	TopP        float64       `json:"top_p"`
 	TopK        int           `json:"top_k,omitempty"`
+	// ChatTemplateKwargs are extra arguments for the server's chat template.
+	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
 }
 
 type chunk struct {
@@ -341,6 +347,12 @@ func (c *Client) toWire(req llm.Request) chatRequest {
 		Temperature: c.sampling.Temperature,
 		TopP:        c.sampling.TopP,
 		TopK:        c.sampling.TopK,
+	}
+	if e := c.sampling.ReasoningEffort; e != "" {
+		w.ChatTemplateKwargs = map[string]any{"reasoning_effort": e}
+		if e == "off" {
+			w.ChatTemplateKwargs["enable_thinking"] = false
+		}
 	}
 	for _, m := range req.Messages {
 		wm := wireMessage{Role: string(m.Role), Content: m.Content, ToolCallID: m.ToolCallID}

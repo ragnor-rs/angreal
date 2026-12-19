@@ -252,3 +252,71 @@ func TestCheck(t *testing.T) {
 		t.Errorf("server down: err = %v", err)
 	}
 }
+
+func TestReasoningEffortIsSentAsChatTemplateArguments(t *testing.T) {
+	for effort, want := range map[string]string{
+		"off":  `{"enable_thinking":false,"reasoning_effort":"off"}`,
+		"low":  `{"reasoning_effort":"low"}`,
+		"high": `{"reasoning_effort":"high"}`,
+		"":     ``, // left out: the server's default applies
+	} {
+		var raw []byte
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ = io.ReadAll(r.Body)
+			_, _ = io.WriteString(w, sse(delta("ok"), "[DONE]"))
+		}))
+		_, err := New(srv.URL+"/v1", Sampling{ReasoningEffort: effort}).Chat(t.Context(), llm.Request{}, nil)
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var req map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &req); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(req["chat_template_kwargs"]); got != want {
+			t.Errorf("effort %q: chat_template_kwargs = %q, want %q", effort, got, want)
+		}
+	}
+}
+
+// A reply carrying reasoning and a tool call goes back into the history; the
+// next request must hold its answer and its call, and no trace of the
+// reasoning, whether it came in a field of its own, inline in <think> tags, or
+// inline with the opening tag left in the prompt.
+func TestReasoningIsNeverSentBack(t *testing.T) {
+	call := `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read_file","arguments":"{}"}}]}}]}`
+	for name, first := range map[string]string{
+		"field":    sse(`{"choices":[{"delta":{"reasoning":"THOUGHT "}}]}`, delta("Checking."), call, "[DONE]"),
+		"tagged":   sse(delta("<think>THOUGHT</think>Checking."), call, "[DONE]"),
+		"untagged": sse(delta("THOUGHT</think>Checking."), call, "[DONE]"),
+	} {
+		replies := []string{first, sse(delta("done"), "[DONE]")}
+		var bodies []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			bodies = append(bodies, string(raw))
+			_, _ = io.WriteString(w, replies[len(bodies)-1])
+		}))
+		c := New(srv.URL+"/v1", Sampling{})
+
+		history := []llm.Message{{Role: llm.RoleUser, Content: "q"}}
+		reply, err := c.Chat(t.Context(), llm.Request{Messages: history}, nil)
+		if err == nil {
+			history = append(history, reply, llm.Message{Role: llm.RoleTool, ToolCallID: "c1", Content: "x"})
+			_, err = c.Chat(t.Context(), llm.Request{Messages: history}, nil)
+		}
+		srv.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		sent := bodies[1]
+		if strings.Contains(sent, "THOUGHT") || strings.Contains(sent, "think>") || strings.Contains(sent, "reasoning") {
+			t.Errorf("%s: reasoning was sent back: %s", name, sent)
+		}
+		if !strings.Contains(sent, `"content":"Checking."`) || !strings.Contains(sent, `"id":"c1"`) {
+			t.Errorf("%s: the answer and the tool call must still be sent back: %s", name, sent)
+		}
+	}
+}

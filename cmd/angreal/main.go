@@ -78,7 +78,10 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	defer func() { _ = log.Close() }()
 
 	b := settings.Backend
-	client := openai.New(b.URL, openai.Sampling{MaxTokens: b.MaxTokens, Temperature: b.Temperature, TopP: b.TopP, TopK: b.TopK})
+	client := openai.New(b.URL, openai.Sampling{
+		MaxTokens: b.MaxTokens, Temperature: b.Temperature, TopP: b.TopP, TopK: b.TopK,
+		ReasoningEffort: b.ReasoningEffort,
+	})
 	checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	err = client.Check(checkCtx)
 	cancel()
@@ -87,7 +90,7 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	}
 
 	in := newLineReader(stdin)
-	printer := &chunkPrinter{w: stdout, terminal: isTerminal(stdout)}
+	printer := &chunkPrinter{w: stdout, terminal: isTerminal(stdout), hide: settings.Display.Reasoning == "hidden"}
 	agent := &loop.Agent{
 		Backend: client,
 		Model:   settings.Model,
@@ -156,8 +159,13 @@ func banner(w io.Writer, s *config.Settings, from string) {
 	if model == "" {
 		model = "whatever the server has loaded"
 	}
-	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nreadable: %s\nwritable: %s\naudit log: %s\nCtrl-C cancels a turn, Ctrl-D quits.\n",
-		model, s.Backend.URL, source, listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), s.LogFile)
+	effort := s.Backend.ReasoningEffort
+	if effort == "" {
+		effort = "the server's default"
+	}
+	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nreadable: %s\nwritable: %s\naudit log: %s\nreasoning: %s, %s\nCtrl-C cancels a turn, Ctrl-D quits.\n",
+		model, s.Backend.URL, source, listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), s.LogFile,
+		effort, s.Display.Reasoning)
 }
 
 func listOrNone(paths []string) string {
@@ -168,11 +176,14 @@ func listOrNone(paths []string) string {
 }
 
 // chunkPrinter prints a streaming reply. Reasoning is set apart from the
-// answer: dimmed on a terminal, between markers otherwise. Everything printed
-// came from the model, so all of it is made visible.
+// answer: dimmed on a terminal, between markers otherwise. With hide set, the
+// reasoning itself is not printed, only a sign that the model is thinking, so
+// a long silence is not taken for a hang. Everything printed came from the
+// model, so all of it is made visible.
 type chunkPrinter struct {
 	w           io.Writer
 	terminal    bool
+	hide        bool
 	inReasoning bool
 }
 
@@ -180,18 +191,30 @@ func (p *chunkPrinter) Print(c llm.Chunk) {
 	if c.Reasoning != p.inReasoning {
 		p.inReasoning = c.Reasoning
 		switch {
-		case p.terminal && p.inReasoning:
+		case p.inReasoning && p.terminal && p.hide:
+			_, _ = io.WriteString(p.w, "\x1b[2m"+thinkingSign)
+		case p.inReasoning && p.terminal:
 			_, _ = io.WriteString(p.w, "\x1b[2m")
-		case p.terminal:
-			_, _ = io.WriteString(p.w, "\x1b[0m\n")
+		case p.inReasoning && p.hide:
+			_, _ = io.WriteString(p.w, thinkingSign)
 		case p.inReasoning:
 			_, _ = io.WriteString(p.w, "[thinking]\n")
+		case p.terminal:
+			_, _ = io.WriteString(p.w, "\x1b[0m\n")
+		case p.hide:
+			_, _ = io.WriteString(p.w, "\n")
 		default:
 			_, _ = io.WriteString(p.w, "\n[/thinking]\n")
 		}
 	}
+	if p.inReasoning && p.hide {
+		return
+	}
 	_, _ = io.WriteString(p.w, visible(c.Text))
 }
+
+// thinkingSign stands in for hidden reasoning.
+const thinkingSign = "[thinking…]"
 
 // End closes reasoning a reply stopped in, so nothing after it is dimmed.
 func (p *chunkPrinter) End() {
