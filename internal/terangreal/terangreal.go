@@ -52,9 +52,10 @@ type Previewer interface {
 
 // Env is what the built-in tools are granted by the settings.
 type Env struct {
-	Readable     *Roots
-	Writable     *Roots
-	MaxReadBytes int64
+	Readable       *Roots
+	Writable       *Roots
+	MaxReadBytes   int64
+	MaxOutputBytes int // the tool output cap, for tools that stop early at it
 }
 
 // Builtins returns every ter'angreal angreal ships, wired to env.
@@ -62,6 +63,7 @@ func Builtins(env Env) []Tool {
 	return []Tool{
 		&ReadFile{Roots: env.Readable, MaxBytes: env.MaxReadBytes},
 		&ListDir{Roots: env.Readable},
+		&SearchFiles{Roots: env.Readable, MaxOutputBytes: env.MaxOutputBytes},
 	}
 }
 
