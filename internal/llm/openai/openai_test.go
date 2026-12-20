@@ -152,6 +152,48 @@ func TestPlainAnswerIsUntouched(t *testing.T) {
 	}
 }
 
+func TestEveryRequestAsksForUsage(t *testing.T) {
+	var got map[string]json.RawMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		_, _ = io.WriteString(w, sse(delta("hi"), `[DONE]`))
+	}))
+	t.Cleanup(srv.Close)
+	if _, err := New(srv.URL+"/v1", Sampling{}).Chat(t.Context(), llm.Request{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if string(got["stream_options"]) != `{"include_usage":true}` {
+		t.Errorf("stream_options = %s, want include_usage set", got["stream_options"])
+	}
+}
+
+func TestUsageIsReadFromWhicheverChunkCarriesIt(t *testing.T) {
+	// OpenAI, Ollama and mlx_lm.server send usage on a chunk of its own
+	// with no choices; other servers put it on the finishing chunk.
+	own, _, _ := chat(t, delta("hi"), `{"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+		`{"choices":[],"usage":{"prompt_tokens":1200,"completion_tokens":34,"total_tokens":1234}}`, `[DONE]`)
+	finishing, _, _ := chat(t, delta("hi"),
+		`{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1200,"completion_tokens":34,"total_tokens":1234}}`, `[DONE]`)
+	for name, msg := range map[string]llm.Message{"own chunk": own, "finishing chunk": finishing} {
+		if msg.Usage == nil || *msg.Usage != (llm.Usage{PromptTokens: 1200, CompletionTokens: 34}) {
+			t.Errorf("%s: usage = %+v, want 1200 prompt and 34 completion tokens", name, msg.Usage)
+		}
+		if msg.Content != "hi" {
+			t.Errorf("%s: content = %q", name, msg.Content)
+		}
+	}
+}
+
+func TestReplyWithoutUsageHasNone(t *testing.T) {
+	msg, _, _ := chat(t, delta("hi"), `{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":null}`, `[DONE]`)
+	if msg.Usage != nil {
+		t.Errorf("usage = %+v, want none from a server that reports none", msg.Usage)
+	}
+}
+
 func TestReplyCutAtTheTokenLimitIsMarked(t *testing.T) {
 	msg, _, _ := chat(t, delta("half an ans"), `{"choices":[{"delta":{},"finish_reason":"length"}]}`, `[DONE]`)
 	if !msg.Truncated {

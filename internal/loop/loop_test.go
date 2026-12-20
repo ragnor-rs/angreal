@@ -490,3 +490,80 @@ func TestStringValuesAreCoercedToTheSchemaType(t *testing.T) {
 		t.Errorf("tool got n = %d, result %q; want the string \"42\" run as 42", tool.got, f.toolResults()[0])
 	}
 }
+
+func usage(prompt, completion int) *llm.Usage {
+	return &llm.Usage{PromptTokens: prompt, CompletionTokens: completion}
+}
+
+func TestSizeIsTheLatestRequestsUsageNotASum(t *testing.T) {
+	// A turn with a tool step makes two requests; the second one's prompt
+	// already holds the first, so its usage alone is the conversation's size.
+	reply := toolsReply(call("auto_tool", `{"text":"x"}`))
+	reply.Usage = usage(1000, 20)
+	f := newFixture(t, reply, llm.Message{Content: "done", Usage: usage(1100, 50)})
+	if _, ok := f.agent.Size(); ok {
+		t.Error("a size is reported before any reply")
+	}
+	if _, err := f.agent.Turn(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	size, ok := f.agent.Size()
+	if !ok || size != (Size{Tokens: 1150}) {
+		t.Errorf("size = %+v (%v), want 1150 tokens measured", size, ok)
+	}
+}
+
+func TestSizeIsEstimatedWhenTheServerReportsNoUsage(t *testing.T) {
+	text := strings.Repeat("a", 4000)
+	f := newFixture(t, llm.Message{Content: text})
+	if _, err := f.agent.Turn(t.Context(), text); err != nil {
+		t.Fatal(err)
+	}
+	size, ok := f.agent.Size()
+	if !ok || !size.Estimated {
+		t.Fatalf("size = %+v (%v), want an estimate", size, ok)
+	}
+	// 8000 bytes of conversation text at about four bytes a token, plus the
+	// system prompt and the tool specs.
+	if size.Tokens < 2000 || size.Tokens > 2100 {
+		t.Errorf("estimated %d tokens for 8000 bytes of text, want about 2000", size.Tokens)
+	}
+
+	// A later reply that does report usage replaces the estimate.
+	f.backend.replies = []llm.Message{{Content: "ok", Usage: usage(2500, 1)}}
+	if _, err := f.agent.Turn(t.Context(), "more"); err != nil {
+		t.Fatal(err)
+	}
+	if size, _ := f.agent.Size(); size != (Size{Tokens: 2501}) {
+		t.Errorf("size = %+v, want the reported 2501 tokens", size)
+	}
+}
+
+func TestHistoryIsKeptWholeHoweverLarge(t *testing.T) {
+	f := newFixture(t,
+		llm.Message{Content: "one", Usage: usage(900000, 10)},
+		llm.Message{Content: "two", Usage: usage(950000, 10)})
+	for _, in := range []string{"first", "second"} {
+		if _, err := f.agent.Turn(t.Context(), in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var sent []string
+	for _, m := range f.backend.requests[1].Messages {
+		sent = append(sent, m.Content)
+	}
+	if strings.Join(sent, "|") != "sys|first|one|second" {
+		t.Errorf("second request sent %q, want the whole conversation", sent)
+	}
+}
+
+func TestNewConversationStartsWithNoSize(t *testing.T) {
+	f := newFixture(t, llm.Message{Content: "one", Usage: usage(10, 1)})
+	if _, err := f.agent.Turn(t.Context(), "hi"); err != nil {
+		t.Fatal(err)
+	}
+	f.agent.SetSystemPrompt("sys")
+	if size, ok := f.agent.Size(); ok {
+		t.Errorf("size = %+v after starting over, want none", size)
+	}
+}
