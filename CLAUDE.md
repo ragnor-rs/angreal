@@ -102,7 +102,7 @@ internal/loop/        the agent loop: permissions, caps, results back to the mod
 
 ## Decisions
 
-- **Language:** Go. Standard library first; dependencies so far: `github.com/pelletier/go-toml/v2`.
+- **Language:** Go. Standard library first; dependencies so far: `github.com/pelletier/go-toml/v2`, and `golang.org/x/net/html` for `fetch_url`'s HTML-to-text (the standard library has no HTML tokenizer, and a hand-written one over untrusted pages is the larger risk).
 - **Config format:** TOML via go-toml/v2, unknown keys rejected with their line.
 - **Configuration model:** one settings file, no profiles.
 - **Backend protocol:** OpenAI-compatible `/v1/chat/completions` only; Ollama is reached through its `/v1` endpoint.

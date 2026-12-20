@@ -29,6 +29,15 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   as strings (as `mlx_lm.server` does) are converted to the integer, number or boolean type the
   tool declares before you are asked, the tool runs and the call is logged; a value that is not
   of that type is refused and the model told which argument was wrong.
+- `fetch_url`, when you enable it, fetches a web page over http or https and gives the model its
+  text: HTML is turned into plain text without scripts, styles or markup, and anything that is not
+  text (an image, a download) is reported as such. It refuses every other scheme, and any address
+  on your machine or local network (loopback, private, link-local and similar ranges), checked at
+  every connection, redirects included; it uses no proxy. It reads at most `limits.max_fetch_bytes`
+  of a page and gives up after 20 seconds. Page text reaches the model only as a tool result.
+  With `read_file` and `fetch_url` both enabled, a model steered by a page could put file contents
+  into an address it fetches; set `fetch_url = "confirm"` under `[tools.permissions]` to approve
+  each fetch.
 - Confines every file access to the folders you grant, using Go's `os.Root`, so `..` and symlinks
   cannot reach outside them. Folders inside other users' homes, or containing them, are refused.
 - Asks you before any tool marked `confirm` runs, and never runs a tool marked `deny`.
@@ -114,13 +123,14 @@ max_tool_calls_per_turn = 8
 max_tool_output_bytes = 32768  # at least 256; longer results are cut, and the model is told
                                # (search_files stops ripgrep once its results pass this)
 max_read_bytes = 262144        # longer files are cut, and the model is told
+max_fetch_bytes = 2097152      # fetch_url reads no more of a page than this, and the model is told
 token_budget = 32768           # conversation size past which you are warned
 
 [display]
 reasoning = "dimmed"           # or "hidden": a [thinking…] sign instead of the reasoning
 
 [tools]
-enabled = ["read_file", "list_dir", "search_files"]
+enabled = ["read_file", "list_dir", "search_files"]   # add "fetch_url" to let the model read web pages
 
 [tools.permissions]
 # Override a tool's default permission: "auto", "confirm" or "deny".

@@ -74,6 +74,7 @@ func run(stdin io.Reader, stdout io.Writer) error {
 		terangreal.Builtins(terangreal.Env{
 			Readable: readable, Writable: writable,
 			MaxReadBytes: settings.Limits.MaxReadBytes, MaxOutputBytes: settings.Limits.MaxToolOutputBytes,
+			MaxFetchBytes: settings.Limits.MaxFetchBytes,
 		}),
 		settings.Tools.Enabled, settings.Tools.Permissions)
 	if err != nil {

@@ -54,7 +54,8 @@ type Env struct {
 	Readable       *Roots
 	Writable       *Roots
 	MaxReadBytes   int64
-	MaxOutputBytes int // the tool output cap, for tools that stop early at it
+	MaxOutputBytes int   // the tool output cap, for tools that stop early at it
+	MaxFetchBytes  int64 // how much of a fetched response body is read
 }
 
 // Builtins returns every ter'angreal angreal ships, wired to env.
@@ -63,6 +64,7 @@ func Builtins(env Env) []Tool {
 		&ReadFile{Roots: env.Readable, MaxBytes: env.MaxReadBytes},
 		&ListDir{Roots: env.Readable},
 		&SearchFiles{Roots: env.Readable, MaxOutputBytes: env.MaxOutputBytes},
+		&FetchURL{MaxBytes: env.MaxFetchBytes},
 	}
 }
 
