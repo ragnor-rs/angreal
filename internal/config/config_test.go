@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -125,32 +126,37 @@ writeable = ["/tmp"]
 
 func TestInvalidSettingsAreRefusedNamingTheEntry(t *testing.T) {
 	cases := map[string]struct{ body, names string }{
-		"backend kind":        {"[backend]\nkind = \"ollama\"", "backend.kind"},
-		"zero max tokens":     {"[backend]\nmax_tokens = 0", "backend.max_tokens"},
-		"hot temperature":     {"[backend]\ntemperature = 3.0", "backend.temperature"},
-		"zero top_p":          {"[backend]\ntop_p = 0.0", "backend.top_p"},
-		"negative top_k":      {"[backend]\ntop_k = -1", "backend.top_k"},
-		"bad url":             {"[backend]\nurl = \"localhost:11434\"", "backend.url"},
-		"zero steps":          {"[limits]\nmax_steps = 0", "limits.max_steps"},
-		"negative read cap":   {"[limits]\nmax_read_bytes = -1", "limits.max_read_bytes"},
-		"zero write cap":      {"[limits]\nmax_write_bytes = 0", "limits.max_write_bytes"},
-		"output cap too low":  {"[limits]\nmax_tool_output_bytes = 10", "limits.max_tool_output_bytes"},
-		"~user home":          {"[paths]\nreadable = [\"~bob/x\"]", "paths.readable"},
-		"other user's home":   {"[paths]\nreadable = [\"/home/bob\"]", "paths.readable"},
-		"inside another home": {"[paths]\nwritable = [\"/home/bob/docs\"]", "paths.writable"},
-		"all homes":           {"[paths]\nreadable = [\"/home\"]", "paths.readable"},
-		"filesystem root":     {"[paths]\nreadable = [\"/\"]", "paths.readable"},
-		"empty readable root": {"[paths]\nreadable = [\"\"]", "paths.readable"},
-		"empty writable root": {"[paths]\nwritable = [\"\"]", "paths.writable"},
-		"reasoning effort":    {"[backend]\nreasoning_effort = \"medium\"", "backend.reasoning_effort must be one of xhigh, high, low, off"},
-		"reasoning display":   {"[display]\nreasoning = \"shown\"", "display.reasoning must be one of dimmed, hidden"},
-		"empty display":       {"[display]\nreasoning = \"\"", "display.reasoning"},
-		"wrong type":          {"model = 3", "line 1"},
-		"zero token budget":   {"[limits]\ntoken_budget = 0", "limits.token_budget must be positive"},
-		"negative budget":     {"[limits]\ntoken_budget = -1", "limits.token_budget must be positive"},
-		"fractional budget":   {"[limits]\ntoken_budget = 1.5", `"limits.token_budget"`},
-		"text budget":         {"[limits]\ntoken_budget = \"32768\"", `"limits.token_budget"`},
-		"broken toml":         {"model = ", "line 1"},
+		"backend kind":                {"[backend]\nkind = \"ollama\"", "backend.kind"},
+		"zero max tokens":             {"[backend]\nmax_tokens = 0", "backend.max_tokens"},
+		"hot temperature":             {"[backend]\ntemperature = 3.0", "backend.temperature"},
+		"zero top_p":                  {"[backend]\ntop_p = 0.0", "backend.top_p"},
+		"negative top_k":              {"[backend]\ntop_k = -1", "backend.top_k"},
+		"bad url":                     {"[backend]\nurl = \"localhost:11434\"", "backend.url"},
+		"zero steps":                  {"[limits]\nmax_steps = 0", "limits.max_steps"},
+		"negative read cap":           {"[limits]\nmax_read_bytes = -1", "limits.max_read_bytes"},
+		"zero write cap":              {"[limits]\nmax_write_bytes = 0", "limits.max_write_bytes"},
+		"output cap too low":          {"[limits]\nmax_tool_output_bytes = 10", "limits.max_tool_output_bytes"},
+		"~user home":                  {"[paths]\nreadable = [\"~bob/x\"]", "paths.readable"},
+		"other user's home":           {"[paths]\nreadable = [\"/home/bob\"]", "paths.readable"},
+		"inside another home":         {"[paths]\nwritable = [\"/home/bob/docs\"]", "paths.writable"},
+		"all homes":                   {"[paths]\nreadable = [\"/home\"]", "paths.readable"},
+		"filesystem root":             {"[paths]\nreadable = [\"/\"]", "paths.readable"},
+		"empty readable root":         {"[paths]\nreadable = [\"\"]", "paths.readable"},
+		"empty writable root":         {"[paths]\nwritable = [\"\"]", "paths.writable"},
+		"reasoning effort":            {"[backend]\nreasoning_effort = \"medium\"", "backend.reasoning_effort must be one of xhigh, high, low, off"},
+		"reasoning display":           {"[display]\nreasoning = \"shown\"", "display.reasoning must be one of dimmed, hidden"},
+		"empty display":               {"[display]\nreasoning = \"\"", "display.reasoning"},
+		"wrong type":                  {"model = 3", "line 1"},
+		"zero token budget":           {"[limits]\ntoken_budget = 0", "limits.token_budget must be positive"},
+		"negative budget":             {"[limits]\ntoken_budget = -1", "limits.token_budget must be positive"},
+		"fractional budget":           {"[limits]\ntoken_budget = 1.5", `"limits.token_budget"`},
+		"text budget":                 {"[limits]\ntoken_budget = \"32768\"", `"limits.token_budget"`},
+		"broken toml":                 {"model = ", "line 1"},
+		"web search without address":  {"[tools]\nenabled = [\"web_search\"]", "web_search.url"},
+		"web search address scheme":   {"[web_search]\nurl = \"127.0.0.1:8888\"", "web_search.url"},
+		"web search address query":    {"[web_search]\nurl = \"http://127.0.0.1:8888/?q=x\"", "web_search.url"},
+		"web search address no host":  {"[web_search]\nurl = \"http:///searxng\"", "web_search.url"},
+		"web search address password": {"[web_search]\nurl = \"http://u:secret@127.0.0.1:8888\"", "web_search.url must not carry a user name or password"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -277,5 +283,28 @@ func TestGPUWiredLimitMinimum(t *testing.T) {
 		if !strings.Contains(err.Error(), "backend.min_gpu_wired_limit_mb") {
 			t.Errorf("minimum %s: error %q does not name the key", value, err)
 		}
+	}
+}
+
+func TestWebSearchAddress(t *testing.T) {
+	env, path := testEnv(t)
+	writeSettings(t, path, "[web_search]\nurl = \"http://127.0.0.1:8888\"\n[tools]\nenabled = [\"read_file\", \"web_search\"]")
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.WebSearch.URL != "http://127.0.0.1:8888" {
+		t.Errorf("web_search.url = %q", s.WebSearch.URL)
+	}
+
+	// An address with the tool left off is kept and refused nothing.
+	env, path = testEnv(t)
+	writeSettings(t, path, "[web_search]\nurl = \"http://127.0.0.1:8888\"")
+	if _, _, err := Load(env); err != nil {
+		t.Errorf("an address without the tool enabled: %v", err)
+	}
+
+	if d := Defaults(); slices.Contains(d.Tools.Enabled, "web_search") || d.WebSearch.URL != "" {
+		t.Errorf("the defaults must not search the web: %+v, %q", d.Tools.Enabled, d.WebSearch.URL)
 	}
 }

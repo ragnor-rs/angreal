@@ -68,6 +68,8 @@ type Env struct {
 	MaxOutputBytes int // the tool output cap, for tools that stop early at it
 	// MaxWriteBytes caps what write_file writes and the file it replaces.
 	MaxWriteBytes int64
+	// SearXNGURL is the SearXNG instance web_search queries.
+	SearXNGURL string
 }
 
 // Builtins returns every ter'angreal angreal ships, wired to env.
@@ -78,6 +80,7 @@ func Builtins(env Env) []Tool {
 		&WriteFile{Roots: env.Writable, MaxBytes: env.MaxWriteBytes},
 		&SearchFiles{Roots: env.Readable, MaxOutputBytes: env.MaxOutputBytes},
 		&JQ{Roots: env.Readable, MaxReadBytes: env.MaxReadBytes, MaxOutputBytes: env.MaxOutputBytes},
+		&WebSearch{URL: env.SearXNGURL, MaxOutputBytes: env.MaxOutputBytes},
 	}
 }
 
