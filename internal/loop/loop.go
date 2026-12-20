@@ -216,6 +216,10 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) (string, error) 
 	decision := string(perm)
 	if perm == terangreal.Confirm {
 		allowed, err := a.confirm(ctx, tool, call)
+		if errors.Is(err, terangreal.ErrRefused) {
+			// The preview found the call one the tool will not run: nobody is asked.
+			return "error: " + err.Error(), a.logCall(call, "refused", "", err)
+		}
 		if err != nil {
 			return "error: confirmation failed: " + err.Error(), a.logCall(call, "declined", "", err)
 		}
@@ -227,6 +231,9 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) (string, error) 
 	}
 
 	out, err := tool.Run(ctx, call.Arguments)
+	if errors.Is(err, terangreal.ErrRefused) {
+		decision = "refused"
+	}
 	if err != nil {
 		return "error: " + err.Error(), a.logCall(call, decision, "", err)
 	}
@@ -241,7 +248,9 @@ func (a *Agent) confirm(ctx context.Context, tool terangreal.Tool, call llm.Tool
 	var preview string
 	if p, ok := tool.(terangreal.Previewer); ok {
 		var err error
-		if preview, err = p.Preview(ctx, call.Arguments); err != nil {
+		if preview, err = p.Preview(ctx, call.Arguments); errors.Is(err, terangreal.ErrRefused) {
+			return false, err
+		} else if err != nil {
 			return false, fmt.Errorf("preview: %w", err)
 		}
 	}

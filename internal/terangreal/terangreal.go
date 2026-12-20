@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -43,6 +44,16 @@ type Tool interface {
 	Run(ctx context.Context, args json.RawMessage) (string, error)
 }
 
+// ErrRefused wraps the error of a call a tool refused on its own checks (a
+// path outside its roots, a target it will not replace, content over its
+// cap) before changing anything. The loop logs such a call as refused.
+var ErrRefused = errors.New("refused")
+
+// refuse marks err as a refusal.
+func refuse(err error) error {
+	return fmt.Errorf("%w: %w", ErrRefused, err)
+}
+
 // Previewer is implemented by tools that can show what a call would do
 // before the user confirms it, e.g. a diff for a write.
 type Previewer interface {
@@ -55,6 +66,12 @@ type Env struct {
 	Writable       *Roots
 	MaxReadBytes   int64
 	MaxOutputBytes int // the tool output cap, for tools that stop early at it
+	// MaxWriteBytes caps what write_file writes and the file it replaces.
+	MaxWriteBytes int64
+	// SearXNGURL is the SearXNG instance web_search queries.
+	SearXNGURL string
+	// MaxFetchBytes caps how much of a fetched response body is read.
+	MaxFetchBytes int64
 }
 
 // Builtins returns every ter'angreal angreal ships, wired to env.
@@ -62,7 +79,11 @@ func Builtins(env Env) []Tool {
 	return []Tool{
 		&ReadFile{Roots: env.Readable, MaxBytes: env.MaxReadBytes},
 		&ListDir{Roots: env.Readable},
+		&WriteFile{Roots: env.Writable, MaxBytes: env.MaxWriteBytes},
 		&SearchFiles{Roots: env.Readable, MaxOutputBytes: env.MaxOutputBytes},
+		&JQ{Roots: env.Readable, MaxReadBytes: env.MaxReadBytes, MaxOutputBytes: env.MaxOutputBytes},
+		&WebSearch{URL: env.SearXNGURL, MaxOutputBytes: env.MaxOutputBytes},
+		&FetchURL{MaxBytes: env.MaxFetchBytes},
 	}
 }
 

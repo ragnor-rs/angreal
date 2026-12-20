@@ -29,7 +29,7 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 - **Loop:** send conversation and tool schemas to the model, execute requested tool calls (after permission checks), return results, repeat until a final answer or the step limit.
 - **Backend:** an OpenAI-compatible `/v1/chat/completions` client with tool calling. The primary target is `mlx_lm.server` (see "Model backend" below). It sits behind a small interface: base URL, model, and sampling params come from the settings, so Ollama (`/v1` endpoint) or other servers work without code changes.
 - **Ter'angreal:** each tool is self-contained: name, description, JSON schema, implementation, and default permission level.
-- **Settings:** one TOML file (`angreal/settings.toml` in the XDG config home) selecting backend, model, sampling, reasoning effort and display, the minimum macOS GPU memory cap to warn below, system prompt, enabled tools, allowed paths, limits (including the conversation token budget), and whether sessions are saved as transcripts (on by default, in `angreal/transcripts` in the XDG state home). Absent file → built-in defaults (local mlx_lm.server, read-only tools over the startup directory). Decoded strictly: unknown keys are an error.
+- **Settings:** one TOML file (`angreal/settings.toml` in the XDG config home) selecting backend, model, sampling, reasoning effort and display, the minimum macOS GPU memory cap to warn below, system prompt, enabled tools, allowed paths, the SearXNG address `web_search` queries, limits (including the conversation token budget), and whether sessions are saved as transcripts (on by default, in `angreal/transcripts` in the XDG state home). Absent file → built-in defaults (local mlx_lm.server, read-only tools over the startup directory). Decoded strictly: unknown keys are an error.
 
 ## Initial ter'angreal
 
@@ -106,7 +106,7 @@ contrib/claude-code/  the Claude Code hook and settings that keep transcripts fr
 
 ## Decisions
 
-- **Language:** Go. Standard library first; dependencies so far: `github.com/pelletier/go-toml/v2`.
+- **Language:** Go. Standard library first; dependencies so far: `github.com/pelletier/go-toml/v2`, and `golang.org/x/net` (with `golang.org/x/text` beneath it) for `fetch_url`: `html` parses pages as a browser does and `html/charset` converts their character sets. The standard library has neither, and a hand-written HTML parser over untrusted pages is the larger risk.
 - **Config format:** TOML via go-toml/v2, unknown keys rejected with their line.
 - **Configuration model:** one settings file, no profiles.
 - **Backend protocol:** OpenAI-compatible `/v1/chat/completions` only; Ollama is reached through its `/v1` endpoint.

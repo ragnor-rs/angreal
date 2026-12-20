@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,7 +75,10 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	tools, err := terangreal.Build(
 		terangreal.Builtins(terangreal.Env{
 			Readable: readable, Writable: writable,
-			MaxReadBytes: settings.Limits.MaxReadBytes, MaxOutputBytes: settings.Limits.MaxToolOutputBytes,
+			MaxReadBytes: settings.Limits.MaxReadBytes, MaxWriteBytes: settings.Limits.MaxWriteBytes,
+			MaxOutputBytes: settings.Limits.MaxToolOutputBytes,
+			SearXNGURL:     settings.WebSearch.URL,
+			MaxFetchBytes:  settings.Limits.MaxFetchBytes,
 		}),
 		settings.Tools.Enabled, settings.Tools.Permissions)
 	if err != nil {
@@ -214,8 +218,16 @@ func banner(w io.Writer, s *config.Settings, from, transcriptLine string) {
 	if effort == "" {
 		effort = "the server's default"
 	}
-	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nreadable: %s\nwritable: %s\naudit log: %s\ntranscript: %s\nreasoning: %s, %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
-		model, s.Backend.URL, source, listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), s.LogFile,
+	search := "off"
+	switch {
+	case !slices.Contains(s.Tools.Enabled, "web_search"):
+	case s.Tools.Permissions["web_search"] == "deny":
+		search = "off (denied in tools.permissions)"
+	default:
+		search = "through " + s.WebSearch.URL
+	}
+	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nreadable: %s\nwritable: %s\nweb search: %s\naudit log: %s\ntranscript: %s\nreasoning: %s, %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
+		model, s.Backend.URL, source, listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), search, s.LogFile,
 		transcriptLine, effort, s.Display.Reasoning, s.Limits.TokenBudget)
 }
 
@@ -358,9 +370,12 @@ type terminalConfirmer struct {
 }
 
 func (c *terminalConfirmer) Confirm(ctx context.Context, tool string, args json.RawMessage, preview string) (bool, error) {
-	_, _ = fmt.Fprintf(c.out, "\n%s wants to run with arguments:\n  %s\n", visible(tool), visible(string(args)))
+	// A tool's preview says what the call would do, in place of the raw
+	// arguments: for a write, a diff rather than the content twice over.
 	if preview != "" {
-		_, _ = fmt.Fprintf(c.out, "%s\n", visible(preview))
+		_, _ = fmt.Fprintf(c.out, "\n%s wants to run:\n%s\n", visible(tool), visible(preview))
+	} else {
+		_, _ = fmt.Fprintf(c.out, "\n%s wants to run with arguments:\n  %s\n", visible(tool), visible(string(args)))
 	}
 	_, _ = fmt.Fprint(c.out, "Allow? [y/N] ")
 	answer, err := c.in.next(ctx)
