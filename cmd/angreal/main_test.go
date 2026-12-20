@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ragnor-rs/angreal/internal/config"
 	"github.com/ragnor-rs/angreal/internal/llm"
 )
 
@@ -124,6 +125,27 @@ func TestHiddenReasoningShowsOnlyASign(t *testing.T) {
 		}
 		if terminal && (strings.Count(got, "\x1b[2m") != strings.Count(got, "\x1b[0m") || !strings.HasSuffix(got, "\x1b[0m\n")) {
 			t.Errorf("printed %q, want the dim styling ended before the answer and at the end", got)
+		}
+	}
+}
+
+func TestBannerSaysWhereWebSearchGoes(t *testing.T) {
+	for _, c := range []struct {
+		enabled []string
+		perms   map[string]string
+		want    string
+	}{
+		{[]string{"read_file"}, nil, "web search: off\n"},
+		{[]string{"web_search"}, nil, "web search: through http://127.0.0.1:8888\n"},
+		{[]string{"web_search"}, map[string]string{"web_search": "deny"}, "web search: off (denied in tools.permissions)\n"},
+	} {
+		s := config.Defaults()
+		s.Tools.Enabled, s.Tools.Permissions = c.enabled, c.perms
+		s.WebSearch.URL = "http://127.0.0.1:8888"
+		var out strings.Builder
+		banner(&out, &s, "")
+		if !strings.Contains(out.String(), c.want) {
+			t.Errorf("tools %v, permissions %v: banner lacks %q:\n%s", c.enabled, c.perms, c.want, out.String())
 		}
 	}
 }

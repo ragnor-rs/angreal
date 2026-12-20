@@ -21,14 +21,22 @@ import (
 type Settings struct {
 	// Model is sent with every request; empty lets the server use the model
 	// it has loaded.
-	Model        string  `toml:"model"`
-	SystemPrompt string  `toml:"system_prompt"`
-	LogFile      string  `toml:"log_file"`
-	Backend      Backend `toml:"backend"`
-	Paths        Paths   `toml:"paths"`
-	Limits       Limits  `toml:"limits"`
-	Tools        Tools   `toml:"tools"`
-	Display      Display `toml:"display"`
+	Model        string    `toml:"model"`
+	SystemPrompt string    `toml:"system_prompt"`
+	LogFile      string    `toml:"log_file"`
+	Backend      Backend   `toml:"backend"`
+	Paths        Paths     `toml:"paths"`
+	Limits       Limits    `toml:"limits"`
+	Tools        Tools     `toml:"tools"`
+	Display      Display   `toml:"display"`
+	WebSearch    WebSearch `toml:"web_search"`
+}
+
+// WebSearch says where web_search sends its queries.
+type WebSearch struct {
+	// URL is the root of the SearXNG instance, e.g. http://127.0.0.1:8888.
+	// It must be set when web_search is enabled.
+	URL string `toml:"url"`
 }
 
 // Backend says which OpenAI-compatible server to talk to and how to sample.
@@ -340,6 +348,14 @@ func (s *Settings) validate() error {
 	if !slices.Contains(ReasoningDisplays, s.Display.Reasoning) {
 		errs = append(errs, fmt.Errorf("display.reasoning must be one of %s; got %q",
 			strings.Join(ReasoningDisplays, ", "), s.Display.Reasoning))
+	}
+	if w := s.WebSearch.URL; w != "" {
+		if u, err := url.Parse(w); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+			u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			errs = append(errs, fmt.Errorf("web_search.url %q is not an http(s) URL without a query or fragment", w))
+		}
+	} else if slices.Contains(s.Tools.Enabled, "web_search") {
+		errs = append(errs, errors.New("web_search is in tools.enabled but web_search.url, the address of the SearXNG instance it searches through, is not set"))
 	}
 	l := s.Limits
 	for name, v := range map[string]int64{

@@ -6,8 +6,8 @@ In *The Wheel of Time*, an angreal lets a channeler safely draw more of the One 
 could alone. angreal does the same for a local model: it gives it controlled access to tools —
 **ter'angreal** — each of which does one thing, inside the folders and limits you grant.
 
-> Status: early. The core loop and the read-only file tools work; more tools are tracked in the
-> issues.
+> Status: early. The core loop, the read-only file tools and web search work; more tools are
+> tracked in the issues.
 
 ## What it does
 
@@ -29,6 +29,9 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   as strings (as `mlx_lm.server` does) are converted to the integer, number or boolean type the
   tool declares before you are asked, the tool runs and the call is logged; a value that is not
   of that type is refused and the model told which argument was wrong.
+- Searches the web with `web_search`, off by default, through a [SearXNG](https://docs.searxng.org/)
+  instance whose address you set (see [Web search](#web-search)). It contacts that address and
+  nothing else.
 - Confines every file access to the folders you grant, using Go's `os.Root`, so `..` and symlinks
   cannot reach outside them. Folders inside other users' homes, or containing them, are refused.
 - Asks you before any tool marked `confirm` runs, and never runs a tool marked `deny`.
@@ -44,6 +47,7 @@ could alone. angreal does the same for a local model: it gives it controlled acc
 - [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) on your `PATH`, for `search_files`
   (`brew install ripgrep`, or your system's package). Without it the tool tells the model it is
   not available; the tests need it and fail without it.
+- For `web_search` only: a SearXNG instance that serves JSON results (see [Web search](#web-search)).
 - A running model server with an OpenAI-compatible API and a model that supports tool calling.
   By default angreal talks to `http://127.0.0.1:8080/v1`, where `mlx_lm.server` listens:
 
@@ -119,13 +123,38 @@ token_budget = 32768           # conversation size past which you are warned
 [display]
 reasoning = "dimmed"           # or "hidden": a [thinking…] sign instead of the reasoning
 
+[web_search]
+# The root of the SearXNG instance web_search queries. Required when web_search
+# is in tools.enabled; angreal refuses to start without it.
+# url = "http://127.0.0.1:8888"
+
 [tools]
-enabled = ["read_file", "list_dir", "search_files"]
+enabled = ["read_file", "list_dir", "search_files"]   # add "web_search" to search the web
 
 [tools.permissions]
 # Override a tool's default permission: "auto", "confirm" or "deny".
 # list_dir = "confirm"
 ```
+
+## Web search
+
+`web_search` sends the model's query to the SearXNG instance at `web_search.url`, as
+`<url>/search?q=<query>&format=json`, and returns up to as many results as fit in
+`limits.max_tool_output_bytes`, each as a title, a link and a snippet. When results are left out,
+the model is told how many fit. It runs without asking by default; set
+`tools.permissions.web_search` to `"confirm"` to approve each search, or `"deny"` to keep it from
+the model entirely.
+
+- **Only the address you set is contacted.** No proxy from `HTTP_PROXY` or `HTTPS_PROXY` is used
+  and no redirect is followed, so set the address SearXNG answers at directly.
+- **SearXNG must serve JSON.** Its default settings serve HTML only; add `json` to `search.formats`
+  in its `settings.yml`. If you don't, SearXNG answers 403 and the model is told why.
+- **Failures don't end the session.** If the instance can't be reached, takes more than 15 seconds,
+  or answers with an error, the model gets an error saying so and carries on.
+- **Results are data.** They reach the model only as the tool's result, never as your message or
+  the system prompt. Each title and snippet is put on a single line and shortened, so a result
+  cannot pose as another one. Results can still say anything; the system prompt should tell the
+  model to treat them as data, as the default one does for every tool.
 
 ## Long conversations
 

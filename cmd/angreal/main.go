@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,6 +75,7 @@ func run(stdin io.Reader, stdout io.Writer) error {
 		terangreal.Builtins(terangreal.Env{
 			Readable: readable, Writable: writable,
 			MaxReadBytes: settings.Limits.MaxReadBytes, MaxOutputBytes: settings.Limits.MaxToolOutputBytes,
+			SearXNGURL: settings.WebSearch.URL,
 		}),
 		settings.Tools.Enabled, settings.Tools.Permissions)
 	if err != nil {
@@ -175,8 +177,16 @@ func banner(w io.Writer, s *config.Settings, from string) {
 	if effort == "" {
 		effort = "the server's default"
 	}
-	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nreadable: %s\nwritable: %s\naudit log: %s\nreasoning: %s, %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
-		model, s.Backend.URL, source, listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), s.LogFile,
+	search := "off"
+	switch {
+	case !slices.Contains(s.Tools.Enabled, "web_search"):
+	case s.Tools.Permissions["web_search"] == "deny":
+		search = "off (denied in tools.permissions)"
+	default:
+		search = "through " + s.WebSearch.URL
+	}
+	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nreadable: %s\nwritable: %s\nweb search: %s\naudit log: %s\nreasoning: %s, %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
+		model, s.Backend.URL, source, listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), search, s.LogFile,
 		effort, s.Display.Reasoning, s.Limits.TokenBudget)
 }
 
