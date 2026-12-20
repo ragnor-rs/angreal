@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/ragnor-rs/angreal/internal/llm"
 )
@@ -25,6 +28,52 @@ type WriteFile struct {
 	// MaxBytes caps both the content written and the existing file it
 	// replaces, which has to be read to show the diff.
 	MaxBytes int64
+
+	mu    sync.Mutex
+	shown map[string]targetState // what each previewed call's diff was made against, by its arguments
+}
+
+// targetState is what a diff was made against: whether the target existed,
+// and a digest of its content.
+type targetState struct {
+	exists bool
+	sum    [sha256.Size]byte
+}
+
+func (p *writePlan) state() targetState {
+	return targetState{exists: p.exists, sum: sha256.Sum256([]byte(p.old))}
+}
+
+// maxShown bounds how many previewed calls are remembered: one is run or
+// declined before the next is previewed, so only declined ones pile up.
+const maxShown = 64
+
+// recordShown remembers what the diff for these arguments was made against,
+// so Run can refuse a write whose target changed while the person read it.
+func (t *WriteFile) recordShown(raw json.RawMessage, s targetState) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.shown == nil || len(t.shown) >= maxShown {
+		t.shown = make(map[string]targetState)
+	}
+	t.shown[string(raw)] = s
+}
+
+// takeShown returns and forgets what the diff for these arguments was made
+// against, if one was shown.
+func (t *WriteFile) takeShown(raw json.RawMessage) (targetState, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s, ok := t.shown[string(raw)]
+	delete(t.shown, string(raw))
+	return s, ok
+}
+
+// unprintableInPath reports a character the terminal would escape or that
+// could start a line or reorder text where the path is printed.
+func unprintableInPath(r rune) bool {
+	return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+		r == 0x2028 || r == 0x2029 || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
 }
 
 // Spec implements Tool.
@@ -50,7 +99,7 @@ func (t *WriteFile) DefaultPermission() Permission { return Confirm }
 
 // writePlan is what a call would do, worked out without changing anything.
 type writePlan struct {
-	path    string // as the model gave it
+	path    string // as the model gave it, cleaned
 	root    *os.Root
 	rel     string
 	content string
@@ -79,6 +128,15 @@ func (t *WriteFile) plan(raw json.RawMessage) (*writePlan, error) {
 	if int64(len(*args.Content)) > t.MaxBytes {
 		return nil, refuse(fmt.Errorf("the content is %d bytes; the limit is %d", len(*args.Content), t.MaxBytes))
 	}
+	if strings.IndexByte(*args.Content, 0) >= 0 {
+		return nil, refuse(errors.New("the content contains a NUL byte; write_file writes text only"))
+	}
+	// The path is printed in the prompt's header lines, so a character that
+	// could start a line or reorder text there is refused outright rather than
+	// left to the escaping: no path a model sends may stand in for a diff line.
+	if strings.IndexFunc(args.Path, unprintableInPath) >= 0 {
+		return nil, refuse(fmt.Errorf("the path %q contains a control or formatting character", args.Path))
+	}
 	if strings.HasSuffix(args.Path, "/") || strings.HasSuffix(args.Path, string(filepath.Separator)) {
 		return nil, refuse(fmt.Errorf("%s names a directory, not a file", args.Path))
 	}
@@ -89,7 +147,8 @@ func (t *WriteFile) plan(raw json.RawMessage) (*writePlan, error) {
 	if rel == "." {
 		return nil, refuse(fmt.Errorf("%s names a directory, not a file", args.Path))
 	}
-	p := &writePlan{path: args.Path, root: root, rel: rel, content: *args.Content, mode: 0o666}
+	// The prompt names the path cleaned, which is the file that is written.
+	p := &writePlan{path: filepath.Clean(args.Path), root: root, rel: rel, content: *args.Content, mode: 0o666}
 
 	// Parent directories: each is followed through os.Root, so one that is a
 	// symlink leading out of the root is refused, and the first missing one is
@@ -130,6 +189,10 @@ func (t *WriteFile) plan(raw json.RawMessage) (*writePlan, error) {
 		return nil, refuse(fmt.Errorf("%s is a directory; write_file never replaces one", args.Path))
 	case !info.Mode().IsRegular():
 		return nil, refuse(fmt.Errorf("%s is not a regular file", args.Path))
+	case info.Mode().Perm()&0o200 == 0:
+		// Renaming over it would succeed where writing to it would not, and
+		// the copy would come back read-only, hiding that it changed.
+		return nil, refuse(fmt.Errorf("%s is read-only", args.Path))
 	case info.Size() > t.MaxBytes:
 		return nil, refuse(fmt.Errorf("%s is %d bytes, more than the %d that can be shown in a diff", args.Path, info.Size(), t.MaxBytes))
 	}
@@ -138,9 +201,13 @@ func (t *WriteFile) plan(raw json.RawMessage) (*writePlan, error) {
 		return nil, refuse(err)
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, t.MaxBytes+1))
+	limit := t.MaxBytes
+	if limit < math.MaxInt64 {
+		limit++ // one byte past the cap shows the file grew past it since the stat
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit))
 	if err != nil {
-		return nil, err
+		return nil, refuse(err)
 	}
 	if int64(len(data)) > t.MaxBytes {
 		return nil, refuse(fmt.Errorf("%s is more than the %d bytes that can be shown in a diff", args.Path, t.MaxBytes))
@@ -159,6 +226,7 @@ func (t *WriteFile) Preview(_ context.Context, raw json.RawMessage) (string, err
 	if err != nil {
 		return "", err
 	}
+	t.recordShown(raw, p.state())
 	var b strings.Builder
 	if p.exists {
 		fmt.Fprintf(&b, "write_file replaces %s (%d bytes now, %d after)\n", p.path, len(p.old), len(p.content))
@@ -198,6 +266,9 @@ func (t *WriteFile) Run(_ context.Context, raw json.RawMessage) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	if seen, ok := t.takeShown(raw); ok && seen != p.state() {
+		return "", refuse(fmt.Errorf("%s changed after the diff was shown; nothing was written", p.path))
+	}
 	dir := filepath.Dir(p.rel)
 	if len(p.mkdirs) > 0 {
 		if err := p.root.MkdirAll(dir, 0o777); err != nil {
@@ -206,7 +277,9 @@ func (t *WriteFile) Run(_ context.Context, raw json.RawMessage) (string, error) 
 	}
 	var suffix [8]byte
 	_, _ = rand.Read(suffix[:]) // crypto/rand.Read never fails
-	tmp := filepath.Join(dir, "."+filepath.Base(p.rel)+".angreal-"+hex.EncodeToString(suffix[:]))
+	// A fixed-length name, so a target whose own name is near the length limit
+	// can still be written.
+	tmp := filepath.Join(dir, ".angreal-"+hex.EncodeToString(suffix[:]))
 	f, err := p.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, p.mode)
 	if err != nil {
 		return "", err

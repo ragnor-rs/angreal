@@ -147,12 +147,18 @@ enabled = ["read_file", "list_dir", "write_file"]
 - **Nothing is deleted.** A path that names a folder, or a symlink, is refused instead of
   replaced. The new content goes to a temporary file next to the target first, and only then
   takes the target's place, so a write that fails partway leaves the original as it was.
-  A replaced file keeps its permissions.
-- **Text only, and capped.** Content over `limits.max_write_bytes` is refused. So is replacing a
-  file over that size, or a binary file, because its diff could not be shown.
+  A replaced file keeps its permissions. A read-only file is refused rather than replaced.
+- **What you approved is what is written.** If the file changes between the diff and your yes,
+  the write is refused. A path containing control or formatting characters is refused too, so the
+  path shown in the prompt cannot fake lines of the diff. The prompt shows the path cleaned, which
+  is the file that is written.
+- **Text only, and capped.** Content containing a NUL byte is refused. So is content over
+  `limits.max_write_bytes`, and replacing a file over that size or a binary file, because its diff
+  could not be shown.
 
 Every write is in the audit log with its decision: `confirmed`, `declined`, `auto`, or `refused`.
-`refused` means the write failed one of the checks above, and you were not asked.
+`refused` means the write failed one of the checks above. Usually you were not asked at all. If you
+were asked, the target changed between the diff and your answer, and nothing was written.
 
 ## The GPU memory cap on macOS
 
