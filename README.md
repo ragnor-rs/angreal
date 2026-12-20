@@ -6,8 +6,8 @@ In *The Wheel of Time*, an angreal lets a channeler safely draw more of the One 
 could alone. angreal does the same for a local model: it gives it controlled access to tools —
 **ter'angreal** — each of which does one thing, inside the folders and limits you grant.
 
-> Status: early. The core loop and the read-only file tools work; more tools are tracked in the
-> issues.
+> Status: early. The core loop, the read-only file tools and web search work; more tools are
+> tracked in the issues.
 
 ## What it does
 
@@ -22,17 +22,28 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   only known once `</think>` arrives, so it is shown as plain text up to there, then dropped
   from what is sent back. A reply the server cut off at
   `max_tokens` is reported as cut off, and any tool call in it is not run.
-- Lets the model call tools. Today: `read_file`, `list_dir` and `search_files`, which searches file
-  contents or file names with [ripgrep](https://github.com/BurntSushi/ripgrep). It skips hidden
+- Lets the model call tools. Today: `read_file`, `list_dir`, `search_files`, `jq`,
+  `write_file` (see [Letting the model write files](#letting-the-model-write-files)) and
+  `web_search` (see [Web search](#web-search)).
+  `search_files` searches file contents or file names with [ripgrep](https://github.com/BurntSushi/ripgrep). It skips hidden
   files, git-ignored files and symbolic links, refuses a path that goes through a symbolic link,
-  ignores any ripgrep config file, and stops a search after 10 seconds. Arguments a server sends
+  ignores any ripgrep config file, and stops a search after 10 seconds. `jq` runs a
+  [jq](https://jqlang.org) filter on one JSON file. angreal opens the file itself and hands it
+  to jq on standard input, so jq opens no file by name; jq sees none of angreal's environment variables, a
+  filter that starts with a comment or a `module`, `import` or `include` directive is refused, a
+  file over `max_read_bytes` is refused rather than cut, and jq is stopped after 10 seconds or once
+  its output passes `max_tool_output_bytes`. Nothing limits the memory jq takes within those 10
+  seconds, so a filter such as `[range(1e9)]` can briefly use gigabytes. Arguments a server sends
   as strings (as `mlx_lm.server` does) are converted to the integer, number or boolean type the
   tool declares before you are asked, the tool runs and the call is logged; a value that is not
   of that type is refused and the model told which argument was wrong.
+- Searches the web with `web_search`, off by default, through a [SearXNG](https://docs.searxng.org/)
+  instance whose address you set (see [Web search](#web-search)). It contacts that address and
+  nothing else.
 - Confines every file access to the folders you grant, using Go's `os.Root`, so `..` and symlinks
   cannot reach outside them. Folders inside other users' homes, or containing them, are refused.
 - Asks you before any tool marked `confirm` runs, and never runs a tool marked `deny`.
-- Caps steps per turn, tool calls per turn, tool output and file reads.
+- Caps steps per turn, tool calls per turn, tool output, file reads and file writes.
 - Warns you when a conversation grows past a token budget, so you can start a fresh one before the
   model slows down or its server runs out of memory.
 - Writes every tool call — run, declined, denied, refused, unknown or over a cap — to an audit log, one
@@ -44,6 +55,10 @@ could alone. angreal does the same for a local model: it gives it controlled acc
 - [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) on your `PATH`, for `search_files`
   (`brew install ripgrep`, or your system's package). Without it the tool tells the model it is
   not available; the tests need it and fail without it.
+- [jq](https://jqlang.org) on your `PATH`, for the `jq` tool (`brew install jq`, or your
+  system's package). Without it the tool tells the model it is not available; the tests need it
+  and fail without it.
+- For `web_search` only: a SearXNG instance that serves JSON results (see [Web search](#web-search)).
 - A running model server with an OpenAI-compatible API and a model that supports tool calling.
   By default angreal talks to `http://127.0.0.1:8080/v1`, where `mlx_lm.server` listens:
 
@@ -65,7 +80,7 @@ Type a message and press Enter. Ctrl-C cancels the current turn (including a pen
 confirmation); Ctrl-D quits.
 
 With no settings file, angreal runs on built-in defaults: the local `mlx_lm.server` and whatever
-model it has loaded, `read_file`, `list_dir` and `search_files` only, **read access to the folder you start it
+model it has loaded, `read_file`, `list_dir`, `search_files` and `jq` only, **read access to the folder you start it
 in**, and nothing writable.
 
 > ⚠️ Don't start angreal from your home folder with the defaults: the model could then read
@@ -109,21 +124,28 @@ top_k = 20                         # 0 leaves it to the server
 # Folders the model may read. Relative paths are taken from the folder angreal
 # is started in; ~ is your home folder. Listing paths here replaces the default.
 readable = ["."]
+# Folders write_file may create or replace files in. None by default.
 writable = []
 
 [limits]
 max_steps = 20                 # model round trips per turn
 max_tool_calls_per_turn = 8
 max_tool_output_bytes = 32768  # at least 256; longer results are cut, and the model is told
-                               # (search_files stops ripgrep once its results pass this)
-max_read_bytes = 262144        # longer files are cut, and the model is told
+                               # (search_files stops ripgrep and jq is stopped once their output passes this)
+max_read_bytes = 262144        # longer files are cut, and the model is told (jq refuses them)
+max_write_bytes = 262144       # write_file refuses longer content, and longer files to replace
 token_budget = 32768           # conversation size past which you are warned
 
 [display]
 reasoning = "dimmed"           # or "hidden": a [thinking…] sign instead of the reasoning
 
+[web_search]
+# The root of the SearXNG instance web_search queries. Required when web_search
+# is in tools.enabled; angreal refuses to start without it.
+# url = "http://127.0.0.1:8888"
+
 [tools]
-enabled = ["read_file", "list_dir", "search_files"]
+enabled = ["read_file", "list_dir", "search_files", "jq"]   # add "web_search" to search the web
 
 [tools.permissions]
 # Override a tool's default permission: "auto", "confirm" or "deny".
@@ -144,6 +166,68 @@ while angreal runs does not change the running conversation. The file must be a 
 UTF-8 text, not empty, and at most 64 KiB. Otherwise angreal stops at start, naming the file and
 the reason, rather than starting with no prompt, the default one or part of the file. angreal
 reads the file itself: naming it does not let the model or its tools read anything in its folder.
+
+## Letting the model write files
+
+`write_file` creates a file, or replaces one whole, inside `paths.writable`. It is off by default.
+To turn it on, grant a folder and enable the tool:
+
+```toml
+[paths]
+writable = ["~/notes/drafts"]
+
+[tools]
+enabled = ["read_file", "list_dir", "search_files", "jq", "write_file"]
+```
+
+- **You are asked before every write.** angreal shows a diff of the change: the whole content as
+  added lines for a new file, the removed and added lines for an existing one. If parent folders
+  are missing, the prompt lists the ones it will create. Only `y` or `yes` lets the write go ahead.
+  Any other answer, Ctrl-C or end of input leaves the file exactly as it was, and the model is
+  told you declined. Control characters and terminal escapes in the content are shown as
+  `\x1b`-style escapes, so the content cannot hide or rewrite lines of the diff.
+- **Writes run without asking only if you say so.** That takes `write_file = "auto"` under
+  `[tools.permissions]`. Leaving the permission out means every write asks.
+- **Only inside the writable folders.** A path that uses `..`, an absolute path, or a symlink to
+  reach outside them is refused. So is a path in a readable folder that is not writable. Missing
+  parent folders are created only inside a writable folder.
+- **Nothing is deleted.** A path that names a folder, or a symlink, is refused instead of
+  replaced. The new content goes to a temporary file next to the target first, and only then
+  takes the target's place, so a write that fails partway leaves the original as it was.
+  A replaced file keeps its permissions. A read-only file is refused rather than replaced.
+- **What you approved is what is written.** If the file changes between the diff and your yes,
+  the write is refused. A path containing control or formatting characters is refused too, so the
+  path shown in the prompt cannot fake lines of the diff. The prompt shows the path cleaned, which
+  is the file that is written.
+- **Text only, and capped.** Content containing a NUL byte is refused. So is content over
+  `limits.max_write_bytes`, and replacing a file over that size or a binary file, because its diff
+  could not be shown.
+
+Every write is in the audit log with its decision: `confirmed`, `declined`, `auto`, or `refused`.
+`refused` means the write failed one of the checks above. Usually you were not asked at all. If you
+were asked, the target changed between the diff and your answer, and nothing was written.
+
+## Web search
+
+`web_search` sends the model's query to the SearXNG instance at `web_search.url`, as
+`<url>/search?q=<query>&format=json`, and returns up to as many results as fit in
+`limits.max_tool_output_bytes`, each as a title, a link and a snippet. When results are left out,
+the model is told how many fit. It runs without asking by default; set
+`tools.permissions.web_search` to `"confirm"` to approve each search, or `"deny"` to keep it from
+the model entirely.
+
+- **Only the address you set is contacted.** No proxy from `HTTP_PROXY` or `HTTPS_PROXY` is used
+  and no redirect is followed, so set the address SearXNG answers at directly.
+  The address may not contain a user name or password: it is shown at start and in the errors
+  the model and the audit log see.
+- **SearXNG must serve JSON.** Its default settings serve HTML only; add `json` to `search.formats`
+  in its `settings.yml`. If you don't, SearXNG answers 403 and the model is told why.
+- **Failures don't end the session.** If the instance can't be reached, takes more than 15 seconds,
+  or answers with an error, the model gets an error saying so and carries on.
+- **Results are data.** They reach the model only as the tool's result, never as your message or
+  the system prompt. Each title and snippet is put on a single line and shortened, so a result
+  cannot pose as another one. Results can still say anything; the system prompt should tell the
+  model to treat them as data, as the default one does for every tool.
 
 ## Long conversations
 
