@@ -187,6 +187,18 @@ func TestUsageIsReadFromWhicheverChunkCarriesIt(t *testing.T) {
 	}
 }
 
+func TestReplyCarriesTheModelTheServerNamed(t *testing.T) {
+	msg, _, _ := chat(t, `{"model":"qwen4","choices":[{"delta":{"content":"hi"}}]}`,
+		`{"model":"qwen4","choices":[{"delta":{},"finish_reason":"stop"}]}`, `[DONE]`)
+	if msg.Model != "qwen4" {
+		t.Errorf("model = %q, want the qwen4 the stream named", msg.Model)
+	}
+	msg, _, _ = chat(t, delta("hi"), `[DONE]`)
+	if msg.Model != "" {
+		t.Errorf("model = %q, want none from a stream that names none", msg.Model)
+	}
+}
+
 func TestReplyWithoutUsageHasNone(t *testing.T) {
 	msg, _, _ := chat(t, delta("hi"), `{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":null}`, `[DONE]`)
 	if msg.Usage != nil {

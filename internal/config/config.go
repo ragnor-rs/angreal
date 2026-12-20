@@ -21,14 +21,24 @@ import (
 type Settings struct {
 	// Model is sent with every request; empty lets the server use the model
 	// it has loaded.
-	Model        string  `toml:"model"`
-	SystemPrompt string  `toml:"system_prompt"`
-	LogFile      string  `toml:"log_file"`
-	Backend      Backend `toml:"backend"`
-	Paths        Paths   `toml:"paths"`
-	Limits       Limits  `toml:"limits"`
-	Tools        Tools   `toml:"tools"`
-	Display      Display `toml:"display"`
+	Model        string      `toml:"model"`
+	SystemPrompt string      `toml:"system_prompt"`
+	LogFile      string      `toml:"log_file"`
+	Backend      Backend     `toml:"backend"`
+	Paths        Paths       `toml:"paths"`
+	Limits       Limits      `toml:"limits"`
+	Tools        Tools       `toml:"tools"`
+	Display      Display     `toml:"display"`
+	Transcripts  Transcripts `toml:"transcripts"`
+
+	// TranscriptDir is where session transcripts go: angreal's folder in
+	// the user's state directory. It is derived, never read from the file.
+	TranscriptDir string `toml:"-"`
+}
+
+// Transcripts says whether each session is saved as a transcript.
+type Transcripts struct {
+	Enabled bool `toml:"enabled"`
 }
 
 // Backend says which OpenAI-compatible server to talk to and how to sample.
@@ -114,8 +124,9 @@ func Defaults() Settings {
 			MaxReadBytes:        256 << 10,
 			TokenBudget:         32768,
 		},
-		Tools:   Tools{Enabled: []string{"read_file", "list_dir", "search_files"}},
-		Display: Display{Reasoning: "dimmed"},
+		Tools:       Tools{Enabled: []string{"read_file", "list_dir", "search_files"}},
+		Display:     Display{Reasoning: "dimmed"},
+		Transcripts: Transcripts{Enabled: true},
 	}
 }
 
@@ -236,18 +247,26 @@ func (s *Settings) resolvePaths(env Env) error {
 			return fmt.Errorf("paths.writable: %w", err)
 		}
 	}
+	s.TranscriptDir = filepath.Join(StateDir(env), "transcripts")
 	if s.LogFile == "" {
-		state := env.XDGStateHome
-		if state == "" {
-			state = filepath.Join(env.Home, ".local", "state")
-		}
-		s.LogFile = filepath.Join(state, "angreal", "audit.jsonl")
+		s.LogFile = filepath.Join(StateDir(env), "audit.jsonl")
 		return nil
 	}
 	if s.LogFile, err = resolve(s.LogFile, env); err != nil {
 		return fmt.Errorf("log_file: %w", err)
 	}
 	return nil
+}
+
+// StateDir is angreal's folder in the user's state directory: the one
+// XDG_STATE_HOME names when it is set and not empty, otherwise .local/state in
+// the home directory. The same place is used on every OS, macOS included.
+func StateDir(env Env) string {
+	state := env.XDGStateHome
+	if state == "" {
+		state = filepath.Join(env.Home, ".local", "state")
+	}
+	return filepath.Join(state, "angreal")
 }
 
 // resolveRoot resolves a root and refuses one that reaches into another

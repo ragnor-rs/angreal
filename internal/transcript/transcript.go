@@ -1,0 +1,224 @@
+// Package transcript saves a session as a JSON Lines file, one object per
+// line: a session entry first, then every message of the conversation and
+// every tool call's decision, in the order they happened. A transcript holds
+// enough to rebuild the conversation, and can be read without angreal.
+//
+// Each session gets a file of its own, readable only by its owner. Entries
+// are written whole as they happen, so a session that is killed leaves every
+// entry completed before it stopped. Nothing here truncates, rewrites or
+// removes a transcript.
+package transcript
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/ragnor-rs/angreal/internal/llm"
+)
+
+// Header describes the session a transcript records.
+type Header struct {
+	// Model is the model the settings name; empty when the server uses the
+	// model it has loaded. Each reply records the model the server named.
+	Model string
+	// Backend is the model server's base URL.
+	Backend string
+	Started time.Time
+}
+
+// Writer appends entries to one session's transcript. A nil *Writer
+// discards everything.
+type Writer struct {
+	mu   sync.Mutex
+	f    *os.File
+	path string
+	err  error
+}
+
+// The entry types a transcript holds.
+const (
+	TypeSession  = "session"
+	TypeMessage  = "message"
+	TypeToolCall = "tool_call"
+)
+
+type sessionEntry struct {
+	Time    time.Time `json:"time"`
+	Type    string    `json:"type"`
+	Started time.Time `json:"started"`
+	Model   string    `json:"model"`
+	Backend string    `json:"backend"`
+}
+
+type messageEntry struct {
+	Time       time.Time   `json:"time"`
+	Type       string      `json:"type"`
+	Role       llm.Role    `json:"role"`
+	Content    string      `json:"content"`
+	ToolCalls  []callEntry `json:"tool_calls,omitempty"`
+	Tool       string      `json:"tool,omitempty"`
+	ToolCallID string      `json:"tool_call_id,omitempty"`
+	Truncated  bool        `json:"truncated,omitempty"`
+	Model      string      `json:"model,omitempty"`
+}
+
+type callEntry struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+type toolCallEntry struct {
+	Time       time.Time       `json:"time"`
+	Type       string          `json:"type"`
+	Tool       string          `json:"tool"`
+	ToolCallID string          `json:"tool_call_id,omitempty"`
+	Arguments  json.RawMessage `json:"arguments"`
+	Decision   string          `json:"decision"`
+	Error      string          `json:"error,omitempty"`
+}
+
+// Open starts a new transcript in dir, creating dir owner-only and narrowing
+// it to owner-only if it exists. The file is always new: an earlier session's
+// transcript, or one another session is writing, is never opened.
+func Open(dir string, h Header) (*Writer, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("transcript: %w", err)
+	}
+	// MkdirAll leaves an existing folder's mode alone.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("transcript: %w", err)
+	}
+	f, path, err := create(dir, h.Started)
+	if err != nil {
+		return nil, fmt.Errorf("transcript: %w", err)
+	}
+	w := &Writer{f: f, path: path}
+	if err := w.write(sessionEntry{
+		Time: time.Now().UTC(), Type: TypeSession,
+		Started: h.Started.UTC(), Model: h.Model, Backend: h.Backend,
+	}); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("transcript %s: %w", path, err)
+	}
+	return w, nil
+}
+
+// create makes a file named for the session's start, the process and a
+// random suffix, failing rather than opening a file that exists.
+func create(dir string, started time.Time) (*os.File, string, error) {
+	for range 5 {
+		var suffix [4]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return nil, "", err
+		}
+		name := fmt.Sprintf("%s-%d-%s.jsonl", started.UTC().Format("20060102T150405Z"), os.Getpid(), hex.EncodeToString(suffix[:]))
+		path := filepath.Join(dir, name)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600) //nolint:gosec // the folder comes from angreal's settings, the name from the clock and a random suffix, never from the model
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		return f, path, err
+	}
+	return nil, "", errors.New("could not find an unused transcript name")
+}
+
+// Path is the transcript's file, or "" for a nil Writer.
+func (w *Writer) Path() string {
+	if w == nil {
+		return ""
+	}
+	return w.path
+}
+
+// Message records one message of the conversation as the model sees it.
+func (w *Writer) Message(m llm.Message) {
+	if w == nil {
+		return
+	}
+	e := messageEntry{
+		Time: time.Now().UTC(), Type: TypeMessage, Role: m.Role, Content: m.Content,
+		Tool: m.ToolName, ToolCallID: m.ToolCallID, Truncated: m.Truncated, Model: m.Model,
+	}
+	for _, c := range m.ToolCalls {
+		e.ToolCalls = append(e.ToolCalls, callEntry{ID: c.ID, Name: c.Name, Arguments: validJSON(c.Arguments)})
+	}
+	_ = w.write(e)
+}
+
+// ToolCall records the decision taken on a tool call, with the arguments it
+// ran with, and the error it ended in, if any.
+func (w *Writer) ToolCall(call llm.ToolCall, decision string, callErr error) {
+	if w == nil {
+		return
+	}
+	e := toolCallEntry{
+		Time: time.Now().UTC(), Type: TypeToolCall, Tool: call.Name, ToolCallID: call.ID,
+		Arguments: validJSON(call.Arguments), Decision: decision,
+	}
+	if callErr != nil {
+		e.Error = callErr.Error()
+	}
+	_ = w.write(e)
+}
+
+// Err is the first write that failed. Once one has, nothing more is written.
+func (w *Writer) Err() error {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.err
+}
+
+// Close closes the file.
+func (w *Writer) Close() error {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.f.Close()
+}
+
+// write appends one entry as one line in a single write, so a process killed
+// at any point leaves whole lines only.
+func (w *Writer) write(e any) error {
+	line, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	line = append(line, '\n')
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.err != nil {
+		return w.err
+	}
+	if _, err := w.f.Write(line); err != nil {
+		w.err = err
+		return err
+	}
+	return nil
+}
+
+// validJSON keeps a line valid JSON when the model sent arguments that are
+// not: they are recorded as a string.
+func validJSON(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage("null")
+	}
+	if json.Valid(raw) {
+		return raw
+	}
+	quoted, _ := json.Marshal(string(raw))
+	return quoted
+}

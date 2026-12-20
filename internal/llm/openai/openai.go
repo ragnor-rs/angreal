@@ -125,6 +125,8 @@ type chunk struct {
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
+	// Model is the model the server says produced the reply.
+	Model string     `json:"model"`
 	Usage *wireUsage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
@@ -302,6 +304,7 @@ func readStream(r io.Reader, onChunk func(llm.Chunk)) (llm.Message, error) {
 	text := content{onChunk: onChunk}
 	var cs calls
 	var usage *llm.Usage
+	var model string
 	truncated := false
 	for sc.Scan() {
 		line := sc.Text()
@@ -311,7 +314,9 @@ func readStream(r io.Reader, onChunk func(llm.Chunk)) (llm.Message, error) {
 		}
 		data = strings.TrimSpace(data)
 		if data == "[DONE]" {
-			return finish(text.flush(), cs, truncated, usage), nil
+			reply := finish(text.flush(), cs, truncated, usage)
+			reply.Model = model
+			return reply, nil
 		}
 		var ch chunk
 		if err := json.Unmarshal([]byte(data), &ch); err != nil {
@@ -319,6 +324,9 @@ func readStream(r io.Reader, onChunk func(llm.Chunk)) (llm.Message, error) {
 		}
 		if ch.Error != nil {
 			return llm.Message{}, fmt.Errorf("model server: %s", ch.Error.Message)
+		}
+		if model == "" {
+			model = ch.Model
 		}
 		if u := ch.Usage; u != nil {
 			usage = &llm.Usage{PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens}

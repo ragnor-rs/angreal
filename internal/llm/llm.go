@@ -34,6 +34,9 @@ type Message struct {
 	// Usage is set on an assistant reply when the server reported the
 	// tokens the request that produced it took.
 	Usage *Usage
+	// Model is set on an assistant reply when the server named the model
+	// that produced it.
+	Model string
 }
 
 // Usage is the token count a server reports for one request: the prompt it
