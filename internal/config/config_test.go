@@ -223,3 +223,36 @@ func TestReasoningSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestGPUWiredLimitMinimum(t *testing.T) {
+	env, _ := testEnv(t)
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Backend.MinGPUWiredLimitMB != nil {
+		t.Errorf("default minimum = %d, want none", *s.Backend.MinGPUWiredLimitMB)
+	}
+
+	env, path := testEnv(t)
+	writeSettings(t, path, "[backend]\nmin_gpu_wired_limit_mb = 42000\n")
+	if s, _, err = Load(env); err != nil {
+		t.Fatal(err)
+	}
+	if m := s.Backend.MinGPUWiredLimitMB; m == nil || *m != 42000 {
+		t.Errorf("minimum = %v, want 42000", m)
+	}
+
+	for _, value := range []string{"0", "-1", "4.5", `"42000"`, "true"} {
+		env, path := testEnv(t)
+		writeSettings(t, path, "[backend]\nmin_gpu_wired_limit_mb = "+value+"\n")
+		_, _, err := Load(env)
+		if err == nil {
+			t.Errorf("minimum %s loaded, want an error", value)
+			continue
+		}
+		if !strings.Contains(err.Error(), "backend.min_gpu_wired_limit_mb") {
+			t.Errorf("minimum %s: error %q does not name the key", value, err)
+		}
+	}
+}
