@@ -78,16 +78,30 @@ type wireToolFunction struct {
 }
 
 type chatRequest struct {
-	Model       string        `json:"model,omitempty"`
-	Messages    []wireMessage `json:"messages"`
-	Tools       []wireTool    `json:"tools,omitempty"`
-	Stream      bool          `json:"stream"`
-	MaxTokens   int           `json:"max_tokens,omitempty"`
-	Temperature float64       `json:"temperature"`
-	TopP        float64       `json:"top_p"`
-	TopK        int           `json:"top_k,omitempty"`
+	Model    string        `json:"model,omitempty"`
+	Messages []wireMessage `json:"messages"`
+	Tools    []wireTool    `json:"tools,omitempty"`
+	Stream   bool          `json:"stream"`
+	// StreamOptions asks the server to report the request's token usage in
+	// the stream; servers that do not know it ignore it.
+	StreamOptions *streamOptions `json:"stream_options,omitempty"`
+	MaxTokens     int            `json:"max_tokens,omitempty"`
+	Temperature   float64        `json:"temperature"`
+	TopP          float64        `json:"top_p"`
+	TopK          int            `json:"top_k,omitempty"`
 	// ChatTemplateKwargs are extra arguments for the server's chat template.
 	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
+}
+
+type streamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
+// wireUsage is a request's token count. Servers send it on a chunk of its
+// own with no choices, or on the chunk that finishes the reply.
+type wireUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
 }
 
 type chunk struct {
@@ -111,6 +125,7 @@ type chunk struct {
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
+	Usage *wireUsage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -286,6 +301,7 @@ func readStream(r io.Reader, onChunk func(llm.Chunk)) (llm.Message, error) {
 	sc.Buffer(make([]byte, 0, 64<<10), 8<<20)
 	text := content{onChunk: onChunk}
 	var cs calls
+	var usage *llm.Usage
 	truncated := false
 	for sc.Scan() {
 		line := sc.Text()
@@ -295,7 +311,7 @@ func readStream(r io.Reader, onChunk func(llm.Chunk)) (llm.Message, error) {
 		}
 		data = strings.TrimSpace(data)
 		if data == "[DONE]" {
-			return finish(text.flush(), cs, truncated), nil
+			return finish(text.flush(), cs, truncated, usage), nil
 		}
 		var ch chunk
 		if err := json.Unmarshal([]byte(data), &ch); err != nil {
@@ -303,6 +319,9 @@ func readStream(r io.Reader, onChunk func(llm.Chunk)) (llm.Message, error) {
 		}
 		if ch.Error != nil {
 			return llm.Message{}, fmt.Errorf("model server: %s", ch.Error.Message)
+		}
+		if u := ch.Usage; u != nil {
+			usage = &llm.Usage{PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens}
 		}
 		for _, choice := range ch.Choices {
 			d := choice.Delta
@@ -323,8 +342,8 @@ func readStream(r io.Reader, onChunk func(llm.Chunk)) (llm.Message, error) {
 	return llm.Message{}, errors.New("model server: stream ended before the reply was done")
 }
 
-func finish(answer string, cs calls, truncated bool) llm.Message {
-	out := llm.Message{Role: llm.RoleAssistant, Content: answer, Truncated: truncated}
+func finish(answer string, cs calls, truncated bool, usage *llm.Usage) llm.Message {
+	out := llm.Message{Role: llm.RoleAssistant, Content: answer, Truncated: truncated, Usage: usage}
 	for n, p := range cs.list {
 		args := strings.TrimSpace(p.args.String())
 		if args == "" {
@@ -341,12 +360,13 @@ func finish(answer string, cs calls, truncated bool) llm.Message {
 
 func (c *Client) toWire(req llm.Request) chatRequest {
 	w := chatRequest{
-		Model:       req.Model,
-		Stream:      true,
-		MaxTokens:   c.sampling.MaxTokens,
-		Temperature: c.sampling.Temperature,
-		TopP:        c.sampling.TopP,
-		TopK:        c.sampling.TopK,
+		Model:         req.Model,
+		Stream:        true,
+		StreamOptions: &streamOptions{IncludeUsage: true},
+		MaxTokens:     c.sampling.MaxTokens,
+		Temperature:   c.sampling.Temperature,
+		TopP:          c.sampling.TopP,
+		TopK:          c.sampling.TopK,
 	}
 	if e := c.sampling.ReasoningEffort; e != "" {
 		w.ChatTemplateKwargs = map[string]any{"reasoning_effort": e}

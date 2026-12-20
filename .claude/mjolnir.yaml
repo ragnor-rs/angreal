@@ -161,8 +161,8 @@ e2e_register:
   revisit_when: A case lands that drives the loop end to end against a running model server (mlx_lm.server or Ollama's /v1).
 executed:
   carrier: none
-  absent_reason: Nothing the build runs stands a dependency up, and the one external binary its tests need, jq, fails them when it is missing rather than skipping them, so no run of it can skip a case and still report success.
-  revisit_when: A test lands that needs a model server, rg or a search provider stood up for the run, or a test that skips when a binary is missing.
+  absent_reason: Nothing the build runs stands a dependency up, and the two external binaries its tests need, rg and jq, fail them when either is missing rather than skipping them, so no run of it can skip a case and still report success.
+  revisit_when: A test lands that needs a model server or a search provider stood up for the run, or a test that skips when a binary is missing.
 checks_local: []
 already_run:
   never_guard: []
@@ -207,8 +207,8 @@ loop_exempt:
   destination: null
 test_tiers:
   carrier: none
-  absent_reason: 'There is one tier: go test runs every case in-process, with fakes at the backend seam and nothing stood up; the jq tool''s tests run the real jq, which CI checks is installed and whose absence fails them, so no second tier exists whose silence could be read as green.'
-  revisit_when: A test lands that needs a model server, rg or SearXNG running.
+  absent_reason: 'There is one tier: go test runs every case in-process, with fakes at the backend seam and nothing stood up; the search_files tests run the real rg, which CI installs, and the jq tool''s tests run the real jq, which CI checks is installed, and the absence of either fails them, so no second tier exists whose silence could be read as green.'
+  revisit_when: A test lands that needs a model server or SearXNG running.
 reversals: []
 deploy: []
 release:

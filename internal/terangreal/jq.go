@@ -135,7 +135,7 @@ func (t *JQ) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	stdout := &boundedBuffer{max: max(t.MaxOutputBytes-len(jqCutNotice), 0), full: cancel}
+	stdout := &capWriter{max: max(t.MaxOutputBytes-len(jqCutNotice), 0), full: cancel}
 	// jq writes its error last, after any debug or stderr output the filter
 	// made, so the end of what it wrote is kept.
 	stderr := &tailBuffer{max: jqMaxStderrBytes}
@@ -220,15 +220,6 @@ func isIdentByte(c byte) bool {
 	return c == '_' || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9')
 }
 
-// boundedBuffer keeps the first max bytes written to it. Past that it records
-// that more came, calls full once, and drops the rest.
-type boundedBuffer struct {
-	buf  bytes.Buffer
-	max  int
-	over bool
-	full func()
-}
-
 // tailBuffer keeps the last max bytes written to it.
 type tailBuffer struct {
 	buf  []byte
@@ -256,18 +247,4 @@ func (w *tailBuffer) String() string {
 		s = s[i+1:]
 	}
 	return "[earlier error output dropped]\n" + s
-}
-
-func (w *boundedBuffer) Write(p []byte) (int, error) {
-	room := w.max - w.buf.Len()
-	if len(p) > room {
-		w.buf.Write(p[:max(room, 0)])
-		if !w.over && w.full != nil {
-			w.full()
-		}
-		w.over = true
-		return len(p), nil
-	}
-	w.buf.Write(p)
-	return len(p), nil
 }

@@ -36,6 +36,10 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - name: Install ripgrep (the search_files tests need it)
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew install ripgrep; else sudo apt-get update && sudo apt-get install -y ripgrep; fi
+          rg --version
       - name: jq is installed (the jq tool's tests need it)
         run: jq --version
       - name: Module files are tidy
