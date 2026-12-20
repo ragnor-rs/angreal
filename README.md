@@ -22,14 +22,17 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   only known once `</think>` arrives, so it is shown as plain text up to there, then dropped
   from what is sent back. A reply the server cut off at
   `max_tokens` is reported as cut off, and any tool call in it is not run.
-- Lets the model call tools. Today: `read_file` and `list_dir`.
+- Lets the model call tools. Today: `read_file` and `list_dir`. Arguments a server sends as
+  strings (as `mlx_lm.server` does) are converted to the integer, number or boolean type the
+  tool declares before you are asked, the tool runs and the call is logged; a value that is not
+  of that type is refused and the model told which argument was wrong.
 - Confines every file access to the folders you grant, using Go's `os.Root`, so `..` and symlinks
   cannot reach outside them. Folders inside other users' homes, or containing them, are refused.
 - Asks you before any tool marked `confirm` runs, and never runs a tool marked `deny`.
 - Caps steps per turn, tool calls per turn, tool output and file reads.
 - Warns you when a conversation grows past a token budget, so you can start a fresh one before the
   model slows down or its server runs out of memory.
-- Writes every tool call — run, declined, denied, unknown or over a cap — to an audit log, one
+- Writes every tool call — run, declined, denied, refused, unknown or over a cap — to an audit log, one
   JSON object per line. If the log cannot be written, the session stops rather than run unlogged.
 
 ## Requirements
@@ -89,6 +92,9 @@ top_k = 20                         # 0 leaves it to the server
 # Sent to the chat template: "xhigh", "high", "low" or "off" ("off" also sends
 # enable_thinking = false). Left out, the server's default applies.
 # reasoning_effort = "low"
+# macOS only: the GPU wired memory cap, in MB, the model server needs. When set,
+# angreal warns at start if the cap is lower (see below). Left out, nothing is checked.
+# min_gpu_wired_limit_mb = 42000
 
 [paths]
 # Folders the model may read. Relative paths are taken from the folder angreal
@@ -127,6 +133,24 @@ The size is the token count the server reports for the latest request (angreal a
 `stream_options.include_usage`; `mlx_lm.server` and Ollama report it). Where the server reports
 none, angreal estimates it at about four bytes of text a token, and the warning says it is an
 estimate.
+
+## The GPU memory cap on macOS
+
+On Apple Silicon, macOS caps how much memory the GPU may wire, and a large model can need more
+than the default allows. The server then fails mid-conversation with a Metal
+`Insufficient Memory` error. Set `backend.min_gpu_wired_limit_mb` to what your model needs and angreal
+reads the cap at start, before the first prompt. If the cap is lower, which includes `0`, the
+system default, angreal prints the current value, the minimum and the command that raises the cap
+to it:
+
+```sh
+sudo sysctl iogpu.wired_limit_mb=<the minimum>
+```
+
+angreal never runs this itself. The cap resets at every reboot, so the warning comes back after
+one. On another OS, or when the cap cannot be read, angreal says it was not checked and starts
+normally. The check reads the machine angreal runs on, so it only means something when the model
+server runs on the same machine.
 
 ## Reading the audit log
 

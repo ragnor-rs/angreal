@@ -42,6 +42,10 @@ type Backend struct {
 	// also turns thinking off. Empty sends nothing and the server's default
 	// applies.
 	ReasoningEffort string `toml:"reasoning_effort"`
+	// MinGPUWiredLimitMB is the macOS GPU wired memory cap, in megabytes, the
+	// model server needs. When set, angreal warns at start if the cap is
+	// lower. Nil sets no minimum and the cap is not read.
+	MinGPUWiredLimitMB *int64 `toml:"min_gpu_wired_limit_mb"`
 }
 
 // Display says how replies are shown on the terminal.
@@ -329,6 +333,9 @@ func (s *Settings) validate() error {
 	if b.ReasoningEffort != "" && !slices.Contains(ReasoningEfforts, b.ReasoningEffort) {
 		errs = append(errs, fmt.Errorf("backend.reasoning_effort must be one of %s, or left out for the server's default; got %q",
 			strings.Join(ReasoningEfforts, ", "), b.ReasoningEffort))
+	}
+	if m := b.MinGPUWiredLimitMB; m != nil && *m <= 0 {
+		errs = append(errs, fmt.Errorf("backend.min_gpu_wired_limit_mb must be a positive whole number of megabytes, or left out for no minimum; got %d", *m))
 	}
 	if !slices.Contains(ReasoningDisplays, s.Display.Reasoning) {
 		errs = append(errs, fmt.Errorf("display.reasoning must be one of %s; got %q",

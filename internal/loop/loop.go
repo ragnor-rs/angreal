@@ -178,10 +178,23 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) (string, error) 
 		return "error: " + err.Error(), a.logCall(call, "unknown", "", err)
 	}
 
+	if perm != terangreal.Auto && perm != terangreal.Confirm {
+		// Deny, or anything unexpected: fail closed, before the arguments
+		// are read at all.
+		err := fmt.Errorf("tool %q is not permitted", call.Name)
+		return "error: " + err.Error(), a.logCall(call, "denied", "", err)
+	}
+
+	// Convert the arguments once, here, so the confirm prompt, the preview,
+	// the tool and the audit log all see the values that will actually run.
+	args, err := terangreal.CoerceArgs(tool.Spec().Parameters, call.Arguments)
+	if err != nil {
+		return "error: " + err.Error(), a.logCall(call, "refused", "", err)
+	}
+	call.Arguments = args
+
 	decision := string(perm)
-	switch perm {
-	case terangreal.Auto:
-	case terangreal.Confirm:
+	if perm == terangreal.Confirm {
 		allowed, err := a.confirm(ctx, tool, call)
 		if err != nil {
 			return "error: confirmation failed: " + err.Error(), a.logCall(call, "declined", "", err)
@@ -191,12 +204,9 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) (string, error) 
 			return "error: " + err.Error(), a.logCall(call, "declined", "", err)
 		}
 		decision = "confirmed"
-	default: // Deny, or anything unexpected: fail closed.
-		err := fmt.Errorf("tool %q is not permitted", call.Name)
-		return "error: " + err.Error(), a.logCall(call, "denied", "", err)
 	}
 
-	out, err := tool.Run(ctx, terangreal.CoerceArgs(tool.Spec().Parameters, call.Arguments))
+	out, err := tool.Run(ctx, call.Arguments)
 	if err != nil {
 		return "error: " + err.Error(), a.logCall(call, decision, "", err)
 	}
