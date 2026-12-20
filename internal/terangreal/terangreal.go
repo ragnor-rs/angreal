@@ -63,6 +63,7 @@ func Builtins(env Env) []Tool {
 		&ReadFile{Roots: env.Readable, MaxBytes: env.MaxReadBytes},
 		&ListDir{Roots: env.Readable},
 		&SearchFiles{Roots: env.Readable, MaxOutputBytes: env.MaxOutputBytes},
+		&JQ{Roots: env.Readable, MaxReadBytes: env.MaxReadBytes, MaxOutputBytes: env.MaxOutputBytes},
 	}
 }
 

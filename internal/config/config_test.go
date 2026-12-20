@@ -43,7 +43,7 @@ func TestNoFileMeansBuiltInDefaults(t *testing.T) {
 	if from != "" {
 		t.Errorf("read from %q, want the defaults", from)
 	}
-	if strings.Join(s.Tools.Enabled, ",") != "read_file,list_dir,search_files" {
+	if strings.Join(s.Tools.Enabled, ",") != "read_file,list_dir,search_files,jq" {
 		t.Errorf("default tools = %v", s.Tools.Enabled)
 	}
 	if len(s.Paths.Readable) != 1 || s.Paths.Readable[0] != "/work" {
@@ -197,7 +197,7 @@ func TestPartialFileKeepsTheOtherDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(s.Tools.Enabled, ",") != "read_file,list_dir,search_files" {
+	if strings.Join(s.Tools.Enabled, ",") != "read_file,list_dir,search_files,jq" {
 		t.Errorf("enabled = %v, want the default tools kept", s.Tools.Enabled)
 	}
 	if len(s.Paths.Readable) != 1 || s.Paths.Readable[0] != "/work" {
