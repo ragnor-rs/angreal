@@ -124,6 +124,20 @@ func TestCancelledPromptStopsWaitingAndKeepsTheNextLine(t *testing.T) {
 	}
 }
 
+func TestBannerNamesWhereTheSystemPromptCameFrom(t *testing.T) {
+	for want, s := range map[string]config.Settings{
+		"system prompt: /home/u/prompts/critic.md\n":    {SystemPromptFile: "/home/u/prompts/critic.md", SystemPrompt: "critic"},
+		"system prompt: inline, in the settings file\n": {SystemPrompt: "my own prompt"},
+		"system prompt: built-in default\n":             {SystemPrompt: config.DefaultSystemPrompt},
+	} {
+		var out strings.Builder
+		banner(&out, &s, "/cfg/angreal/settings.toml", "off")
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("banner %q does not say %q", out.String(), want)
+		}
+	}
+}
+
 func TestReasoningIsPrintedApartFromTheAnswer(t *testing.T) {
 	var out strings.Builder
 	p := &chunkPrinter{w: &out}

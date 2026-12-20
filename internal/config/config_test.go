@@ -329,6 +329,142 @@ func TestWebSearchAddress(t *testing.T) {
 	}
 }
 
+// promptEnv returns an Env whose home and working directory are real temp
+// folders, so a prompt file can be named relative to either. The working
+// directory is inside the home, as the default readable root must be.
+func promptEnv(t *testing.T) (Env, string) {
+	t.Helper()
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	env := Env{Home: home, Dir: filepath.Join(home, "work"), XDGConfigHome: filepath.Join(tmp, "cfg")}
+	if err := os.MkdirAll(env.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return env, Path(env)
+}
+
+func TestSystemPromptFileIsThePrompt(t *testing.T) {
+	env, path := promptEnv(t)
+	prompt := filepath.Join(env.Home, "prompts", "critic.md")
+	writeSettings(t, prompt, "You are a careful critic.\n")
+	writeSettings(t, path, "system_prompt_file = \"~/prompts/critic.md\"\n")
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.SystemPrompt != "You are a careful critic.\n" {
+		t.Errorf("system prompt = %q, want the file's text, not the built-in default", s.SystemPrompt)
+	}
+	if s.SystemPromptFile != prompt {
+		t.Errorf("prompt file = %q, want %q", s.SystemPromptFile, prompt)
+	}
+}
+
+func TestSystemPromptFileResolvesLikeOtherPaths(t *testing.T) {
+	env, path := promptEnv(t)
+	writeSettings(t, filepath.Join(env.Dir, "p", "local.md"), "local prompt")
+	writeSettings(t, path, "system_prompt_file = \"p/../p/local.md\"\n")
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(env.Dir, "p", "local.md"); s.SystemPromptFile != want || s.SystemPrompt != "local prompt" {
+		t.Errorf("prompt file %q, prompt %q; want %q taken from the startup folder", s.SystemPromptFile, s.SystemPrompt, want)
+	}
+
+	for _, bad := range []string{`"~bob/p.md"`, `""`} {
+		writeSettings(t, path, "system_prompt_file = "+bad+"\n")
+		if _, _, err := Load(env); err == nil || !strings.Contains(err.Error(), "system_prompt_file") {
+			t.Errorf("system_prompt_file = %s: err = %v, want a refusal naming system_prompt_file", bad, err)
+		}
+	}
+}
+
+func TestInlineAndFilePromptTogetherAreRefused(t *testing.T) {
+	env, path := promptEnv(t)
+	writeSettings(t, filepath.Join(env.Dir, "p.md"), "from file")
+	for _, inline := range []string{`"inline"`, `""`} {
+		writeSettings(t, path, "system_prompt = "+inline+"\nsystem_prompt_file = \"p.md\"\n")
+		_, _, err := Load(env)
+		if err == nil {
+			t.Fatalf("system_prompt = %s with system_prompt_file loaded, want a refusal", inline)
+		}
+		if !strings.Contains(err.Error(), "system_prompt ") || !strings.Contains(err.Error(), "system_prompt_file") {
+			t.Errorf("error %q does not name both keys", err)
+		}
+	}
+}
+
+func TestBadPromptFilesAreRefusedNamingFileAndReason(t *testing.T) {
+	env, path := promptEnv(t)
+	dir := env.Dir
+	writeSettings(t, filepath.Join(dir, "empty.md"), "")
+	writeSettings(t, filepath.Join(dir, "blank.md"), " \n\t\n")
+	writeSettings(t, filepath.Join(dir, "latin1.md"), "caf\xe9")
+	writeSettings(t, filepath.Join(dir, "big.md"), strings.Repeat("a", MaxSystemPromptBytes+1))
+	if err := os.Mkdir(filepath.Join(dir, "folder"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeSettings(t, filepath.Join(dir, "locked.md"), "secret")
+	if err := os.Chmod(filepath.Join(dir, "locked.md"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]string{
+		"missing.md": "no such file",
+		"empty.md":   "empty",
+		"blank.md":   "empty",
+		"latin1.md":  "not valid UTF-8",
+		"big.md":     "65536",
+		"folder":     "not a regular file",
+	}
+	if os.Geteuid() != 0 { // root reads any file
+		cases["locked.md"] = "permission denied"
+	}
+	for name, reason := range cases {
+		t.Run(name, func(t *testing.T) {
+			writeSettings(t, path, "system_prompt_file = \""+name+"\"\n")
+			_, _, err := Load(env)
+			if err == nil {
+				t.Fatalf("prompt file %s loaded, want a refusal", name)
+			}
+			if !strings.Contains(err.Error(), filepath.Join(dir, name)) || !strings.Contains(err.Error(), reason) {
+				t.Errorf("error %q does not name the file and %q", err, reason)
+			}
+		})
+	}
+}
+
+func TestPromptFileAtTheSizeLimitIsAccepted(t *testing.T) {
+	env, path := promptEnv(t)
+	writeSettings(t, filepath.Join(env.Dir, "max.md"), strings.Repeat("a", MaxSystemPromptBytes))
+	writeSettings(t, path, "system_prompt_file = \"max.md\"\n")
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.SystemPrompt) != MaxSystemPromptBytes {
+		t.Errorf("prompt is %d bytes, want all %d", len(s.SystemPrompt), MaxSystemPromptBytes)
+	}
+}
+
+func TestPromptFileIsReadOnceAndGrantsNoAccess(t *testing.T) {
+	env, path := promptEnv(t)
+	prompt := filepath.Join(env.Home, "prompts", "p.md")
+	writeSettings(t, prompt, "first")
+	writeSettings(t, path, "system_prompt_file = \"~/prompts/p.md\"\n")
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSettings(t, prompt, "changed")
+	if s.SystemPrompt != "first" {
+		t.Errorf("prompt = %q after the file changed, want the text read at start", s.SystemPrompt)
+	}
+	if len(s.Paths.Readable) != 1 || s.Paths.Readable[0] != env.Dir || len(s.Paths.Writable) != 0 {
+		t.Errorf("readable %v, writable %v; want only the default startup folder, not the prompt's folder", s.Paths.Readable, s.Paths.Writable)
+	}
+}
+
 func TestTranscriptsAreOnByDefaultInTheStateDirectory(t *testing.T) {
 	env, _ := testEnv(t)
 	s, _, err := Load(env)

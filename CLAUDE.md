@@ -29,7 +29,7 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 - **Loop:** send conversation and tool schemas to the model, execute requested tool calls (after permission checks), return results, repeat until a final answer or the step limit.
 - **Backend:** an OpenAI-compatible `/v1/chat/completions` client with tool calling. The primary target is `mlx_lm.server` (see "Model backend" below). It sits behind a small interface: base URL, model, and sampling params come from the settings, so Ollama (`/v1` endpoint) or other servers work without code changes.
 - **Ter'angreal:** each tool is self-contained: name, description, JSON schema, implementation, and default permission level.
-- **Settings:** one TOML file (`angreal/settings.toml` in the XDG config home) selecting backend, model, sampling, reasoning effort and display, the minimum macOS GPU memory cap to warn below, system prompt, enabled tools, allowed paths, the SearXNG address `web_search` queries, limits (including the conversation token budget), and whether sessions are saved as transcripts (on by default, in `angreal/transcripts` in the XDG state home). Absent file → built-in defaults (local mlx_lm.server, read-only tools over the startup directory). Decoded strictly: unknown keys are an error.
+- **Settings:** one TOML file (`angreal/settings.toml` in the XDG config home) selecting backend, model, sampling, reasoning effort and display, the minimum macOS GPU memory cap to warn below, system prompt (inline, or read once at start from a file `system_prompt_file` names), enabled tools, allowed paths, the SearXNG address `web_search` queries, limits (including the conversation token budget), and whether sessions are saved as transcripts (on by default, in `angreal/transcripts` in the XDG state home). Absent file → built-in defaults (local mlx_lm.server, read-only tools over the startup directory). Decoded strictly: unknown keys are an error.
 
 ## Initial ter'angreal
 
@@ -84,7 +84,7 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 - macOS, Apple Silicon (M5 Pro, 48 GB). Python 3.14 default (`python3`), 3.13 available.
 - Secondary backend: Ollama 0.40.23 (OpenAI-compatible at `http://127.0.0.1:11434/v1`). The MLX model above cannot be imported into Ollama: Ollama's Qwen4 importer requires the original HF BF16 layout.
 - External binaries: `rg` (ripgrep; install with `brew install ripgrep` if missing), `jq`.
-- Existing system prompts live in `~/models/prompts/` (e.g. `critic.md`); a prompt there can be copied into the settings' `system_prompt`.
+- Existing system prompts live in `~/models/prompts/` (e.g. `critic.md`); a prompt there can be named by the settings' `system_prompt_file`.
 
 ## Layout
 
