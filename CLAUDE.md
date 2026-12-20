@@ -46,6 +46,7 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 ## Safety rules
 
 - Open every path through `os.Root` for its allowed root, so `..` and symlinks cannot escape it (no check-then-open race).
+  - The one exception is a path handed to an external program, which opens it by name: `search_files` checks each component of the path through `os.Root` and refuses any symlink, then hands the path to `rg`, which does not follow symlinks below it. A symlink swapped into the path by another process between the check and `rg`'s open is not caught; no tool can create a symlink, so the model alone cannot open that window.
 - Invoke external programs with an argument list, never through a shell.
 - Writes require user confirmation unless the settings explicitly opt out. Never delete.
 - Cap tool calls per turn, tool output size, and file read size.

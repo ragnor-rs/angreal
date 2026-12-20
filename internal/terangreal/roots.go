@@ -3,8 +3,10 @@ package terangreal
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // ErrOutsideRoots is returned for a path that is not inside any granted root.
@@ -80,4 +82,51 @@ func (rs *Roots) resolve(name string) (*os.Root, string, error) {
 		}
 	}
 	return nil, "", fmt.Errorf("%s: %w", name, ErrOutsideRoots)
+}
+
+// ErrSymlinkInPath is returned by locate for a path that goes through a
+// symbolic link.
+var ErrSymlinkInPath = errors.New("path goes through a symbolic link, which is not followed")
+
+// located is a path inside a root, checked for handing to an external program
+// that opens it by name rather than through os.Root.
+type located struct {
+	root  *os.Root
+	rel   string // clean and local to the root: "." or a path with no ".."
+	dir   string // the root's directory with symlinks resolved
+	first bool   // whether the root is the first one, which relative paths use
+}
+
+// locate maps a model-supplied path to a root, like resolve, and also refuses
+// a path that leaves the root lexically or passes through a symlink at any
+// component, itself included. An external program opening the path by name
+// would follow such a symlink; os.Root is not there to stop it. Each
+// component is checked through os.Root, so the check itself cannot escape.
+func (rs *Roots) locate(name string) (located, error) {
+	root, rel, err := rs.resolve(name)
+	if err != nil {
+		return located{}, err
+	}
+	if rel != "." && !filepath.IsLocal(rel) {
+		return located{}, fmt.Errorf("%s: %w", name, ErrOutsideRoots)
+	}
+	if rel != "." {
+		prefix := ""
+		for _, part := range strings.Split(rel, string(filepath.Separator)) {
+			prefix = filepath.Join(prefix, part)
+			info, err := root.Lstat(prefix)
+			if err != nil {
+				return located{}, err
+			}
+			if info.Mode()&fs.ModeSymlink != 0 {
+				return located{}, fmt.Errorf("%s: %w", name, ErrSymlinkInPath)
+			}
+		}
+	}
+	for i, d := range rs.dirs {
+		if d.root == root {
+			return located{root: root, rel: rel, dir: d.real, first: i == 0}, nil
+		}
+	}
+	return located{}, fmt.Errorf("%s: %w", name, ErrOutsideRoots)
 }
