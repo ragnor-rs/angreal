@@ -61,8 +61,10 @@ func TestFetchURLRefusesSchemesOtherThanHTTP(t *testing.T) {
 		"gopher://example.com/", "example.com/page", "//example.com/page", "http://", "https:///path",
 	} {
 		t.Run(u, func(t *testing.T) {
-			if out, err := fetch(t, f, u); err == nil {
-				t.Fatalf("fetched %q: %q", u, out)
+			// The tool refuses these itself, before net/http's own errors.
+			out, err := fetch(t, f, u)
+			if err == nil || !strings.HasPrefix(err.Error(), "refused:") {
+				t.Fatalf("out = %q, err = %v; want the tool's own refusal", out, err)
 			}
 		})
 	}
@@ -135,6 +137,10 @@ func TestCheckAddrRefusesLocalAndPrivateRanges(t *testing.T) {
 		"100.64.0.1", "100.127.255.254", // shared address space
 		"::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", // IPv4 written as IPv6
 		"64:ff9b::7f00:1", "64:ff9b:1::a00:1", // NAT64
+		"::7f00:1", "::a00:1", // IPv4-compatible IPv6
+		"fec0::1",                                   // deprecated site-local
+		"255.255.255.255", "240.0.0.1", "192.0.0.8", // broadcast, reserved, protocol assignments
+		"198.18.0.1", "198.19.255.254", // benchmarking, and proxy tools' stand-in answers
 	}
 	for _, a := range refused {
 		if err := checkAddr(netip.AddrPortFrom(netip.MustParseAddr(a), 80)); err == nil {
@@ -264,6 +270,7 @@ func TestFetchURLReportsAResponseThatIsNotText(t *testing.T) {
 		"download":        {"application/octet-stream", []byte("MZ\x90\x00\x03"), "application/octet-stream"},
 		"no type, binary": {"", png, "image/png"},
 		"text with NULs":  {"text/plain", []byte("abc\x00\x01\x02def"), "text/plain"},
+		"binary as HTML":  {"text/html", png, "text/html"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			site := newStandIn(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -282,6 +289,58 @@ func TestFetchURLReportsAResponseThatIsNotText(t *testing.T) {
 				t.Errorf("err = %v, want it to say the response is %s, not text", err, c.want)
 			}
 		})
+	}
+}
+
+func TestHTMLTextLeavesOutWhatIsNotReadableText(t *testing.T) {
+	for name, c := range map[string]struct{ doc, want, unwanted string }{
+		"self-closing script":  {`<p>a</p><script/>var leaked = 1;</script><p>b</p>`, "a\n\nb", "leaked"},
+		"self-closing style":   {`<p>a</p><style/>.leaked{}</style><p>b</p>`, "a\n\nb", "leaked"},
+		"noframes":             {`<p>a</p><noframes><script>leaked()</script></noframes>`, "a", "leaked"},
+		"noembed":              {`<p>a</p><noembed><b>leaked</b></noembed>`, "a", "leaked"},
+		"xmp":                  {`<p>a</p><xmp><b>leaked</b></xmp>`, "a", "leaked"},
+		"plaintext":            {`<p>a</p><plaintext><b>leaked</b>`, "a", "leaked"},
+		"svg title":            {`<title>Real</title><p>a</p><svg><title>Icon</title></svg>`, "Real\n\na", "Icon"},
+		"title only in svg":    {`<p>a</p><svg><title>Icon</title></svg>`, "a", "Icon"},
+		"unclosed svg":         {`<p>a</p><svg><path></path><p>visible</p>`, "a\n\nvisible", "<"},
+		"unclosed math":        {`<math><mi>x</mi><div>visible</div>`, "visible", "x"},
+		"comment and doctype":  {`<!DOCTYPE html><!-- leaked --><p>a</p>`, "a", "leaked"},
+		"template":             {`<p>a</p><template><p>leaked</p></template>`, "a", "leaked"},
+		"entities and nbsp":    {`<p>Tom&nbsp;&amp;&#160;Jerry &lt;3</p>`, "Tom & Jerry <3", "&amp;"},
+		"textarea shows as is": {`<textarea>typed &lt;b&gt;</textarea>`, "typed <b>", "&lt;"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := htmlText(c.doc)
+			if got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+			if strings.Contains(got, c.unwanted) {
+				t.Errorf("%q is in %q", c.unwanted, got)
+			}
+		})
+	}
+}
+
+func TestFetchURLDecodesTheDeclaredCharacterSet(t *testing.T) {
+	site := newStandIn(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cyrillic":
+			w.Header().Set("Content-Type", "text/plain; charset=windows-1251")
+			_, _ = w.Write([]byte("\xcf\xf0\xe8\xe2\xe5\xf2"))
+		case "/latin1-meta":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><head><meta charset="iso-8859-1"></head><body><p>caf` + "\xe9" + `</p></body></html>`))
+		case "/utf16":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-16le")
+			_, _ = w.Write([]byte("h\x00i\x00"))
+		}
+	})
+	f := fetcherFor(1<<10, site)
+	for path, want := range map[string]string{"/cyrillic": "Привет", "/latin1-meta": "café", "/utf16": "hi"} {
+		out, err := fetch(t, f, site.URL+path)
+		if err != nil || !strings.HasSuffix(out, "\n\n"+want) {
+			t.Errorf("%s: out = %q, err = %v; want it to end in %q", path, out, err, want)
+		}
 	}
 }
 

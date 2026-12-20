@@ -22,8 +22,9 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   only known once `</think>` arrives, so it is shown as plain text up to there, then dropped
   from what is sent back. A reply the server cut off at
   `max_tokens` is reported as cut off, and any tool call in it is not run.
-- Lets the model call tools. Today: `read_file`, `list_dir`, `search_files`, `jq` and
-  `write_file` (see [Letting the model write files](#letting-the-model-write-files)).
+- Lets the model call tools. Today: `read_file`, `list_dir`, `search_files`, `jq`,
+  `write_file` (see [Letting the model write files](#letting-the-model-write-files)) and
+  `fetch_url` (off unless you enable it; see below).
   `search_files` searches file contents or file names with [ripgrep](https://github.com/BurntSushi/ripgrep). It skips hidden
   files, git-ignored files and symbolic links, refuses a path that goes through a symbolic link,
   ignores any ripgrep config file, and stops a search after 10 seconds. `jq` runs a
@@ -37,10 +38,12 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   tool declares before you are asked, the tool runs and the call is logged; a value that is not
   of that type is refused and the model told which argument was wrong.
 - `fetch_url`, when you enable it, fetches a web page over http or https and gives the model its
-  text: HTML is turned into plain text without scripts, styles or markup, and anything that is not
-  text (an image, a download) is reported as such. It refuses every other scheme, and any address
-  on your machine or local network (loopback, private, link-local and similar ranges), checked at
-  every connection, redirects included; it uses no proxy. It reads at most `limits.max_fetch_bytes`
+  text: HTML is turned into plain text without scripts, styles or markup, the page's character set
+  is converted to UTF-8, and anything that is not text (an image, a download) is reported as such.
+  It refuses every other scheme, and any address on your machine or local network (loopback,
+  private, link-local and similar ranges), checked at every connection, redirects included; it
+  uses no proxy. Because it refuses `198.18.0.0/15`, it does not work behind a proxy tool that
+  answers every name with an address from that range (a "fake IP" mode). It reads at most `limits.max_fetch_bytes`
   of a page and gives up after 20 seconds. Page text reaches the model only as a tool result.
   With `read_file` and `fetch_url` both enabled, a model steered by a page could put file contents
   into an address it fetches; set `fetch_url = "confirm"` under `[tools.permissions]` to approve
@@ -48,7 +51,7 @@ could alone. angreal does the same for a local model: it gives it controlled acc
 - Confines every file access to the folders you grant, using Go's `os.Root`, so `..` and symlinks
   cannot reach outside them. Folders inside other users' homes, or containing them, are refused.
 - Asks you before any tool marked `confirm` runs, and never runs a tool marked `deny`.
-- Caps steps per turn, tool calls per turn, tool output, file reads and file writes.
+- Caps steps per turn, tool calls per turn, tool output, file reads, file writes and fetched pages.
 - Warns you when a conversation grows past a token budget, so you can start a fresh one before the
   model slows down or its server runs out of memory.
 - Writes every tool call — run, declined, denied, refused, unknown or over a cap — to an audit log, one

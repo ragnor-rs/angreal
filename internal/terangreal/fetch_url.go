@@ -1,6 +1,7 @@
 package terangreal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"golang.org/x/net/html"
+	"golang.org/x/net/html/charset"
 
 	"github.com/ragnor-rs/angreal/internal/llm"
 )
@@ -113,20 +115,22 @@ func (t *FetchURL) Run(ctx context.Context, raw json.RawMessage) (string, error)
 		body = body[:t.MaxBytes]
 	}
 
-	kind := mediaType(resp.Header.Get("Content-Type"), body)
-	var text string
-	switch {
-	case kind == "text/html" || kind == "application/xhtml+xml":
-		text = htmlText(string(body))
-	case isText(kind) && !strings.ContainsRune(string(body), 0):
-		text = string(body)
-	default:
+	contentType := resp.Header.Get("Content-Type")
+	kind := mediaType(contentType, body)
+	isHTML := kind == "text/html" || kind == "application/xhtml+xml"
+	if !isHTML && !isText(kind) {
 		return "", fmt.Errorf("the response is %s, not text; fetch_url returns text only", describeType(kind))
 	}
-	text = strings.ToValidUTF8(text, "�")
+	text := decode(body, contentType, kind)
+	if strings.ContainsRune(text, 0) {
+		return "", fmt.Errorf("the response is labelled %s but holds binary data, not text; fetch_url returns text only", kind)
+	}
 	if cut {
-		// A cap can cut a character in half; the replacement above marks it.
-		text = strings.TrimSuffix(text, "�")
+		// A cap can cut a character in half, which decodes to U+FFFD.
+		text = strings.TrimSuffix(text, "\uFFFD")
+	}
+	if isHTML {
+		text = htmlText(text)
 	}
 
 	var b strings.Builder
@@ -198,11 +202,19 @@ func checkScheme(u *url.URL) error {
 }
 
 // refusedPrefixes are ranges refused beyond what netip's predicates cover:
-// "this network", shared address space (carrier-grade NAT, also used by VPNs
-// such as Tailscale), and NAT64, which can embed any IPv4 address.
+// "this network"; shared address space (carrier-grade NAT, also used by VPNs
+// such as Tailscale); IETF protocol assignments; benchmarking, which proxy
+// tools also hand out as stand-in answers to every name; reserved and
+// limited broadcast; IPv4-compatible IPv6; deprecated site-local IPv6; and
+// NAT64, which can embed any IPv4 address.
 var refusedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("fec0::/10"),
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
 }
@@ -254,10 +266,29 @@ func describeType(kind string) string {
 	return kind
 }
 
-// skipped are elements whose contents are not readable text.
+// decode converts body to UTF-8 from the character set the Content-Type
+// header names, or for HTML a <meta> tag or byte-order mark, defaulting to
+// UTF-8 for text and windows-1252 for HTML as browsers do. Bytes that are not
+// valid in the result are replaced.
+func decode(body []byte, contentType, kind string) string {
+	if contentType == "" {
+		contentType = kind
+	}
+	if r, err := charset.NewReader(bytes.NewReader(body), contentType); err == nil {
+		if out, err := io.ReadAll(r); err == nil {
+			body = out
+		}
+	}
+	return strings.ToValidUTF8(string(body), "�")
+}
+
+// skipped are elements whose contents are not readable text: the head,
+// scripts, styles, embedded documents, and elements whose contents a browser
+// shows only when it cannot run scripts or show frames, or shows as literal
+// markup. SVG and MathML are skipped as foreign content.
 var skipped = map[string]bool{
-	"script": true, "style": true, "noscript": true, "template": true,
-	"svg": true, "math": true, "iframe": true, "object": true,
+	"head": true, "script": true, "style": true, "noscript": true, "template": true, "iframe": true,
+	"object": true, "embed": true, "noembed": true, "noframes": true, "xmp": true, "plaintext": true,
 }
 
 // blocks are elements that start and end a line of text.
@@ -267,75 +298,93 @@ var blocks = map[string]bool{
 	"footer": true, "form": true, "h1": true, "h2": true, "h3": true, "h4": true, "h5": true,
 	"h6": true, "header": true, "hr": true, "li": true, "main": true, "nav": true, "ol": true,
 	"p": true, "pre": true, "section": true, "summary": true, "table": true, "td": true,
-	"th": true, "tr": true, "ul": true, "caption": true, "title": true,
+	"th": true, "tr": true, "ul": true, "caption": true,
 }
 
-// htmlText turns an HTML document into plain text: the title on the first
-// line, markup removed, entities decoded, the contents of scripts, styles
-// and similar dropped, block elements on lines of their own, and whitespace
-// collapsed outside pre.
+// htmlText turns an HTML document into plain text: the document's title on
+// the first line, markup removed, entities decoded, skipped elements
+// dropped, block elements on lines of their own, and whitespace collapsed
+// outside pre. The document is parsed as a browser parses it, so unclosed
+// and misnested elements end where a browser ends them.
 func htmlText(doc string) string {
-	z := html.NewTokenizer(strings.NewReader(doc))
-	var out strings.Builder
-	var title string
-	skip := map[string]int{} // open skipped elements by name
-	inTitle, pre := false, 0
-	newline := func() {
-		s := out.String()
-		if s == "" || strings.HasSuffix(s, "\n\n") {
+	root, err := html.Parse(strings.NewReader(doc))
+	if err != nil {
+		return "" // html.Parse fails only on a read error, which a string reader does not give
+	}
+	w := &textWriter{}
+	w.walk(root)
+	return finishText(documentTitle(root), w.out.String())
+}
+
+// documentTitle is the text of the first HTML title element, outside SVG and
+// MathML, which have title elements of their own.
+func documentTitle(n *html.Node) string {
+	if n.Type == html.ElementNode && n.Namespace != "" {
+		return ""
+	}
+	if n.Type == html.ElementNode && n.Data == "title" {
+		var b strings.Builder
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if c.Type == html.TextNode {
+				b.WriteString(c.Data)
+			}
+		}
+		return b.String()
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if t := documentTitle(c); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// textWriter collects the readable text of a parsed document.
+type textWriter struct {
+	out strings.Builder
+	pre int // open pre elements
+}
+
+func (w *textWriter) newline() {
+	s := w.out.String()
+	if s == "" || strings.HasSuffix(s, "\n\n") {
+		return
+	}
+	w.out.WriteByte('\n')
+}
+
+func (w *textWriter) walk(n *html.Node) {
+	switch n.Type {
+	case html.TextNode:
+		text := n.Data
+		if w.pre == 0 {
+			s := w.out.String()
+			text = collapseSpace(text, s == "" || strings.HasSuffix(s, "\n"))
+		}
+		w.out.WriteString(text)
+		return
+	case html.ElementNode:
+		if n.Namespace != "" || skipped[n.Data] {
 			return
 		}
-		out.WriteByte('\n')
+	case html.DocumentNode:
+	default:
+		return // comments and doctypes
 	}
-	for {
-		tt := z.Next()
-		switch tt {
-		case html.ErrorToken:
-			return finishText(title, out.String())
-		case html.StartTagToken, html.SelfClosingTagToken, html.EndTagToken:
-			name, _ := z.TagName()
-			tag := string(name)
-			start := tt == html.StartTagToken
-			end := tt == html.EndTagToken
-			switch {
-			case tag == "title":
-				inTitle = start
-			case skipped[tag] && start:
-				skip[tag]++
-			case skipped[tag] && end && skip[tag] > 0:
-				skip[tag]--
-			case tag == "pre" && start:
-				pre++
-			case tag == "pre" && end && pre > 0:
-				pre--
-			}
-			if blocks[tag] {
-				newline()
-			}
-		case html.TextToken:
-			text := string(z.Text())
-			if inTitle {
-				title += text
-				continue
-			}
-			if anySkipped(skip) {
-				continue
-			}
-			if pre == 0 {
-				text = collapseSpace(text, strings.HasSuffix(out.String(), "\n") || out.Len() == 0)
-			}
-			out.WriteString(text)
-		}
+	block := n.Type == html.ElementNode && blocks[n.Data]
+	if block {
+		w.newline()
 	}
-}
-
-func anySkipped(skip map[string]int) bool {
-	for _, n := range skip {
-		if n > 0 {
-			return true
-		}
+	if n.Type == html.ElementNode && n.Data == "pre" {
+		w.pre++
+		defer func() { w.pre-- }()
 	}
-	return false
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		w.walk(c)
+	}
+	if block {
+		w.newline()
+	}
 }
 
 // collapseSpace turns each run of whitespace into one space, dropping a
@@ -344,7 +393,7 @@ func collapseSpace(s string, atLineStart bool) string {
 	var b strings.Builder
 	space := atLineStart
 	for _, r := range s {
-		if r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\f' || r == ' ' {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\f' || r == '\u00a0' {
 			if !space {
 				b.WriteByte(' ')
 				space = true
