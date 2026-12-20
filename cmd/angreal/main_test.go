@@ -64,7 +64,7 @@ func TestWriteDiffReachesThePromptEscaped(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = roots.Close() })
 	tool := &terangreal.WriteFile{Roots: roots, MaxBytes: 1 << 16}
-	args := json.RawMessage(`{"path":"a.txt","content":"ok\r\u001b[2K\u001b[1A+harmless\n\u009b2J‮evil"}`)
+	args := json.RawMessage(`{"path":"a.txt","content":"ok\r\u001b[2K\u001b[1A+harmless\n\u009b2J\u202eevil"}`)
 	preview, err := tool.Preview(t.Context(), args)
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestWriteDiffReachesThePromptEscaped(t *testing.T) {
 		t.Fatal(err)
 	}
 	shown := out.String()
-	if strings.ContainsAny(shown, "\r\x1b\u009b‮") {
+	if strings.ContainsAny(shown, "\r\x1b\u009b\u202e") {
 		t.Fatalf("raw control characters reached the terminal: %q", shown)
 	}
 	for _, want := range []string{`+ok\x0d\x1b[2K\x1b[1A+harmless`, `+\x9b2J` + "\\u202e" + `evil`} {
