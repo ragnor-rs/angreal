@@ -81,3 +81,33 @@ func (rs *Roots) resolve(name string) (*os.Root, string, error) {
 	}
 	return nil, "", fmt.Errorf("%s: %w", name, ErrOutsideRoots)
 }
+
+// openRegular opens a model-supplied path inside the roots as a regular file.
+// The type is checked before opening, because opening a named pipe or a
+// device can block and nothing a model asks for should hang the session, and
+// again on the open file, which is what is read.
+func (rs *Roots) openRegular(name string) (*os.File, os.FileInfo, error) {
+	root, rel, err := rs.resolve(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if info, err := root.Stat(rel); err != nil {
+		return nil, nil, err
+	} else if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%s is not a regular file", name)
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("%s is not a regular file", name)
+	}
+	return f, info, nil
+}

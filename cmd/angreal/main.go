@@ -71,7 +71,10 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	defer func() { _ = writable.Close() }()
 
 	tools, err := terangreal.Build(
-		terangreal.Builtins(terangreal.Env{Readable: readable, Writable: writable, MaxReadBytes: settings.Limits.MaxReadBytes}),
+		terangreal.Builtins(terangreal.Env{
+			Readable: readable, Writable: writable,
+			MaxReadBytes: settings.Limits.MaxReadBytes, MaxOutputBytes: settings.Limits.MaxToolOutputBytes,
+		}),
 		settings.Tools.Enabled, settings.Tools.Permissions)
 	if err != nil {
 		return fmt.Errorf("tools: %w", err)

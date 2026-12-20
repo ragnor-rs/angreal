@@ -36,6 +36,8 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - name: jq is installed (the jq tool's tests need it)
+        run: jq --version
       - name: Module files are tidy
         run: go mod tidy -diff
       - name: Vet

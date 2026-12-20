@@ -22,7 +22,12 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   only known once `</think>` arrives, so it is shown as plain text up to there, then dropped
   from what is sent back. A reply the server cut off at
   `max_tokens` is reported as cut off, and any tool call in it is not run.
-- Lets the model call tools. Today: `read_file` and `list_dir`. Arguments a server sends as
+- Lets the model call tools. Today: `read_file`, `list_dir` and `jq`, which runs a
+  [jq](https://jqlang.org) filter on one JSON file. angreal opens the file itself and hands it
+  to jq on standard input, so jq opens no file by name; jq sees none of angreal's environment variables, a
+  filter that starts with a comment or a `module`, `import` or `include` directive is refused, a
+  file over `max_read_bytes` is refused rather than cut, and jq is stopped after 10 seconds or once
+  its output passes `max_tool_output_bytes`. Arguments a server sends as
   strings (as `mlx_lm.server` does) are converted to the integer, number or boolean type the
   tool declares before you are asked, the tool runs and the call is logged; a value that is not
   of that type is refused and the model told which argument was wrong.
@@ -36,6 +41,9 @@ could alone. angreal does the same for a local model: it gives it controlled acc
 ## Requirements
 
 - Go (the version in `go.mod`)
+- [jq](https://jqlang.org) on your `PATH`, for the `jq` tool (`brew install jq`, or your
+  system's package). Without it the tool tells the model it is not available; the tests need it
+  and fail without it.
 - A running model server with an OpenAI-compatible API and a model that supports tool calling.
   By default angreal talks to `http://127.0.0.1:8080/v1`, where `mlx_lm.server` listens:
 
@@ -57,7 +65,7 @@ Type a message and press Enter. Ctrl-C cancels the current turn (including a pen
 confirmation); Ctrl-D quits.
 
 With no settings file, angreal runs on built-in defaults: the local `mlx_lm.server` and whatever
-model it has loaded, `read_file` and `list_dir` only, **read access to the folder you start it
+model it has loaded, `read_file`, `list_dir` and `jq` only, **read access to the folder you start it
 in**, and nothing writable.
 
 > ⚠️ Don't start angreal from your home folder with the defaults: the model could then read
@@ -104,13 +112,14 @@ writable = []
 max_steps = 20                 # model round trips per turn
 max_tool_calls_per_turn = 8
 max_tool_output_bytes = 32768  # at least 256; longer results are cut, and the model is told
-max_read_bytes = 262144        # longer files are cut, and the model is told
+                               # (jq is stopped once its output passes this)
+max_read_bytes = 262144        # longer files are cut, and the model is told (jq refuses them)
 
 [display]
 reasoning = "dimmed"           # or "hidden": a [thinking…] sign instead of the reasoning
 
 [tools]
-enabled = ["read_file", "list_dir"]
+enabled = ["read_file", "list_dir", "jq"]
 
 [tools.permissions]
 # Override a tool's default permission: "auto", "confirm" or "deny".

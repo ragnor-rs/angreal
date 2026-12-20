@@ -45,31 +45,11 @@ func (t *ReadFile) Run(_ context.Context, raw json.RawMessage) (string, error) {
 	if err := requireString("path", args.Path); err != nil {
 		return "", err
 	}
-	root, rel, err := t.Roots.resolve(args.Path)
-	if err != nil {
-		return "", err
-	}
-	// Check the type before opening: opening a named pipe or a device can
-	// block, and nothing a model asks for should be able to hang the session.
-	// The check is repeated on the open file, which is what is read.
-	if info, err := root.Stat(rel); err != nil {
-		return "", err
-	} else if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file", args.Path)
-	}
-	f, err := root.Open(rel)
+	f, info, err := t.Roots.openRegular(args.Path)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
-
-	info, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file", args.Path)
-	}
 
 	data, err := io.ReadAll(io.LimitReader(f, t.MaxBytes))
 	if err != nil {

@@ -1,0 +1,231 @@
+package terangreal
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/ragnor-rs/angreal/internal/llm"
+)
+
+// DefaultJQTimeout bounds one jq run.
+const DefaultJQTimeout = 10 * time.Second
+
+// jqMaxStderrBytes bounds how much of jq's error output is kept for a message.
+const jqMaxStderrBytes = 4 << 10
+
+// jqCutNotice ends a result that held more than fits in the output cap. jq is
+// stopped at that point, so the total is not known and none is claimed.
+const jqCutNotice = "\n[cut short: the output is longer than fits; jq was stopped here. Narrow the filter.]"
+
+// ErrJQDirective is returned for a filter that starts with a module, import or
+// include directive, or with a comment that could hide where one starts.
+var ErrJQDirective = errors.New("the filter may not start with a comment or a module, import or include directive, " +
+	"since those can load files other than the one named")
+
+// JQ runs a jq filter on one JSON file inside the readable roots.
+//
+// jq never opens a path itself. The file is opened here through os.Root and
+// handed to jq on standard input, so ".." and symlinks are stopped exactly as
+// for read_file. jq runs with no environment but a HOME, a working directory
+// and a module search path that are all one empty temporary directory, and a
+// filter that starts with a directive is refused: a directive's "search" key
+// would otherwise reach any directory on the machine, whatever -L says.
+type JQ struct {
+	Roots *Roots
+	// MaxReadBytes refuses a larger file rather than handing it to jq.
+	MaxReadBytes int64
+	// MaxOutputBytes caps the result, notice included; jq is stopped once its
+	// output passes it.
+	MaxOutputBytes int
+	// Binary is the jq program to run, looked up on PATH; empty means "jq".
+	Binary string
+	// Timeout bounds one run; zero means DefaultJQTimeout.
+	Timeout time.Duration
+}
+
+// Spec implements Tool.
+func (t *JQ) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name: "jq",
+		Description: "Run a jq filter on a JSON file and return what it outputs, one compact JSON value per " +
+			"line, to get only the part of a file you need. input and inputs read the file's later values. " +
+			"The filter may not start with a comment or a module, import or include directive.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "path": {"type": "string", "description": "JSON file path, absolute or relative to the first readable root."},
+    "filter": {"type": "string", "description": "The jq filter, e.g. .items[] | {name, id}"}
+  },
+  "required": ["path", "filter"],
+  "additionalProperties": false
+}`),
+	}
+}
+
+// DefaultPermission implements Tool.
+func (t *JQ) DefaultPermission() Permission { return Auto }
+
+// Run implements Tool.
+func (t *JQ) Run(ctx context.Context, raw json.RawMessage) (string, error) {
+	var args struct {
+		Path   string `json:"path"`
+		Filter string `json:"filter"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return "", err
+	}
+	if err := requireString("path", args.Path); err != nil {
+		return "", err
+	}
+	if err := requireString("filter", args.Filter); err != nil {
+		return "", err
+	}
+	if startsWithDirective(args.Filter) {
+		return "", ErrJQDirective
+	}
+
+	bin := t.Binary
+	if bin == "" {
+		bin = "jq"
+	}
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return "", fmt.Errorf("jq (%s) is not available: %w", bin, err)
+	}
+
+	data, err := t.readInput(args.Path)
+	if err != nil {
+		return "", err
+	}
+
+	// One empty directory is jq's HOME (so no ~/.jq is loaded, whichever way
+	// a jq build looks for a home), its working directory and its module
+	// search path. The search path matters only if the directive check above
+	// ever misses: a directive's "search" key replaces it.
+	empty, err := os.MkdirTemp("", "angreal-jq-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(empty) }()
+
+	timeout := t.Timeout
+	if timeout <= 0 {
+		timeout = DefaultJQTimeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	stdout := &boundedBuffer{max: max(t.MaxOutputBytes-len(jqCutNotice), 0), full: cancel}
+	stderr := &boundedBuffer{max: jqMaxStderrBytes}
+	// The filter follows "--", so it is never read as an option whatever it
+	// starts with; -c keeps each value on one line, so more fit in the cap.
+	cmd := exec.CommandContext(runCtx, path, "-c", "-L", empty, "--", args.Filter) //nolint:gosec // an argument list with no shell; model input is confined to the filter after "--"
+	cmd.Env = []string{"HOME=" + empty}
+	cmd.Dir = empty
+	cmd.Stdin = bytes.NewReader(data)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.WaitDelay = time.Second
+	runErr := cmd.Run()
+
+	switch {
+	case stdout.over:
+		return string(trimToRune(stdout.buf.Bytes())) + jqCutNotice, nil
+	case ctx.Err() != nil:
+		return "", ctx.Err()
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+		return "", fmt.Errorf("jq was stopped after the %s time limit; simplify the filter", timeout)
+	}
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(runErr, &exitErr) {
+			return "", fmt.Errorf("running jq: %w", runErr)
+		}
+		msg := strings.TrimSpace(stderr.buf.String())
+		if msg == "" {
+			msg = fmt.Sprintf("exit status %d and no error output", exitErr.ExitCode())
+		}
+		return "", fmt.Errorf("jq failed: %s", msg)
+	}
+	if stdout.buf.Len() == 0 {
+		return "(no output: the filter produced no values)", nil
+	}
+	return stdout.buf.String(), nil
+}
+
+// readInput reads the named file through the roots, refusing one over the
+// read cap rather than handing jq a cut, and so invalid, document.
+func (t *JQ) readInput(name string) ([]byte, error) {
+	f, info, err := t.Roots.openRegular(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	tooBig := fmt.Errorf("%s is %d bytes, over the %d-byte read cap, so jq was not run on it", name, info.Size(), t.MaxReadBytes)
+	if info.Size() > t.MaxReadBytes {
+		return nil, tooBig
+	}
+	// Read one byte past the cap, in case the file grew since the stat.
+	data, err := io.ReadAll(io.LimitReader(f, t.MaxReadBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > t.MaxReadBytes {
+		return nil, tooBig
+	}
+	return data, nil
+}
+
+// startsWithDirective reports whether a filter opens with a module, import or
+// include directive, or with a comment. jq accepts directives only at the very
+// start of a program, so only the start is read. A leading comment is refused
+// too: whether a comment line ending in a backslash runs on to the next line
+// differs between jq versions, so a directive behind one cannot be ruled out.
+// Every leading character jq could skip as space, and more, is skipped here
+// first, so a directive is never hidden behind one.
+func startsWithDirective(filter string) bool {
+	s := strings.TrimLeftFunc(filter, func(r rune) bool { return r <= ' ' || r >= 0x7f })
+	if strings.HasPrefix(s, "#") {
+		return true
+	}
+	for _, kw := range []string{"module", "import", "include"} {
+		if rest, ok := strings.CutPrefix(s, kw); ok && (rest == "" || !isIdentByte(rest[0])) {
+			return true
+		}
+	}
+	return false
+}
+
+func isIdentByte(c byte) bool {
+	return c == '_' || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9')
+}
+
+// boundedBuffer keeps the first max bytes written to it. Past that it records
+// that more came, calls full once, and drops the rest.
+type boundedBuffer struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+	full func()
+}
+
+func (w *boundedBuffer) Write(p []byte) (int, error) {
+	room := w.max - w.buf.Len()
+	if len(p) > room {
+		w.buf.Write(p[:max(room, 0)])
+		if !w.over && w.full != nil {
+			w.full()
+		}
+		w.over = true
+		return len(p), nil
+	}
+	w.buf.Write(p)
+	return len(p), nil
+}
