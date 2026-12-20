@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -210,19 +211,89 @@ func TestBuildRegistry(t *testing.T) {
 	}
 }
 
-func TestCoerceArgs(t *testing.T) {
-	schema := json.RawMessage(`{"type":"object","properties":{
-		"n":{"type":"integer"},"x":{"type":"number"},"b":{"type":"boolean"},
-		"list":{"type":"array"},"s":{"type":"string"}}}`)
+var coerceSchema = json.RawMessage(`{"type":"object","properties":{
+	"n":{"type":"integer"},"x":{"type":"number"},"b":{"type":"boolean"},
+	"list":{"type":"array"},"s":{"type":"string"}}}`)
+
+func TestCoerceArgsConvertsStringsToTheDeclaredType(t *testing.T) {
 	for in, want := range map[string]string{
 		`{"n":"3","x":"1.5","b":"true","list":"[1,2]","s":"7"}`: `{"b":true,"list":[1,2],"n":3,"s":"7","x":1.5}`,
-		`{"n":"three"}`: `{"n":"three"}`, // does not parse: left for the tool to refuse
-		`{"n":3}`:       `{"n":3}`,
-		`not json`:      `not json`,
-		`{"other":"1"}`: `{"other":"1"}`,
+		`{"n":" -12\n"}`:                     `{"n":-12}`, // a parser's surrounding whitespace is not part of the value
+		`{"x":"1e-3"}`:                       `{"x":1e-3}`,
+		`{"x":"10000000000000000000000001"}`: `{"x":10000000000000000000000001}`, // the literal is kept, digit for digit
+		`{"b":"TRUE"}`:                       `{"b":true}`,
+		`{"b":"False"}`:                      `{"b":false}`,
 	} {
-		if got := string(CoerceArgs(schema, json.RawMessage(in))); got != want {
-			t.Errorf("CoerceArgs(%s) = %s, want %s", in, got, want)
+		got, err := CoerceArgs(coerceSchema, json.RawMessage(in))
+		if err != nil || string(got) != want {
+			t.Errorf("CoerceArgs(%s) = %s, %v; want %s", in, got, err, want)
+		}
+	}
+}
+
+func TestCoerceArgsLeavesEverythingElseAsItArrived(t *testing.T) {
+	for _, in := range []string{
+		`{"n":3,"x":1.5,"b":false}`,   // already typed
+		`{"s":"007"}`, `{"s":"true"}`, // declared as strings, however they look
+		`{"other":"1"}`, `{"other":true}`, // not declared: nothing invented, nothing dropped
+		`{"list":"not json"}`, // arrays and objects are outside the conversion's promise
+		`not json`, `["n"]`,   // not an object: left for the tool to refuse
+	} {
+		got, err := CoerceArgs(coerceSchema, json.RawMessage(in))
+		if err != nil || string(got) != in {
+			t.Errorf("CoerceArgs(%s) = %s, %v; want it unchanged", in, got, err)
+		}
+	}
+}
+
+func TestCoerceArgsConvertsTheOtherPropertiesWhereOneHasATypeUnion(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{
+		"n":{"type":"integer"},"maybe":{"type":["integer","null"]}}}`)
+	got, err := CoerceArgs(schema, json.RawMessage(`{"n":"3","maybe":"4"}`))
+	if want := `{"maybe":"4","n":3}`; err != nil || string(got) != want {
+		t.Errorf("CoerceArgs = %s, %v; want %s: a union type is left as it arrived, the rest still converted", got, err, want)
+	}
+}
+
+func TestCoerceArgsKeepsTheBytesOfStringsItDoesNotConvert(t *testing.T) {
+	got, err := CoerceArgs(coerceSchema, json.RawMessage(`{"n":"1","s":"a<b && c>d"}`))
+	if want := `{"n":1,"s":"a<b && c>d"}`; err != nil || string(got) != want {
+		t.Errorf("CoerceArgs = %s, %v; want %s, with the string's bytes as they arrived", got, err, want)
+	}
+}
+
+func TestCoerceArgsRefusesAValueThatIsNotOfTheDeclaredType(t *testing.T) {
+	for _, c := range []struct{ name, typ, value string }{
+		{"n", "integer", "3.5"},
+		{"n", "integer", "3.0"},
+		{"n", "integer", "1e3"},
+		{"n", "integer", "99999999999999999999"},
+		{"n", "integer", "three"},
+		{"n", "integer", ""},
+		{"n", "integer", `"42"`}, // a quoted literal is text, not the number inside it
+		{"x", "number", "NaN"},
+		{"x", "number", "Inf"},
+		{"x", "number", "-Infinity"},
+		{"x", "number", "1e400"},
+		{"x", "number", "0x1p-2"},
+		{"x", "number", "1_000"},
+		{"x", "number", "abc"},
+		{"b", "boolean", "1"},
+		{"b", "boolean", "0"},
+		{"b", "boolean", "t"},
+		{"b", "boolean", "f"},
+		{"b", "boolean", "yes"},
+	} {
+		in, _ := json.Marshal(map[string]string{c.name: c.value})
+		got, err := CoerceArgs(coerceSchema, in)
+		if err == nil {
+			t.Errorf("CoerceArgs(%s) = %s; want it refused", in, got)
+			continue
+		}
+		for _, part := range []string{strconv.Quote(c.name), c.typ, strconv.Quote(c.value)} {
+			if !strings.Contains(err.Error(), part) {
+				t.Errorf("CoerceArgs(%s) error %q does not name %s", in, err, part)
+			}
 		}
 	}
 }

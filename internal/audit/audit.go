@@ -16,7 +16,7 @@ type Entry struct {
 	Time     time.Time       `json:"time"`
 	Tool     string          `json:"tool"`
 	Args     json.RawMessage `json:"args,omitempty"`
-	Decision string          `json:"decision"` // auto, confirmed, declined, denied, unknown, over_limit
+	Decision string          `json:"decision"` // auto, confirmed, declined, denied, refused, unknown, over_limit
 	Output   string          `json:"output,omitempty"`
 	Error    string          `json:"error,omitempty"`
 }
