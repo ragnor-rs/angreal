@@ -58,20 +58,24 @@ type Agent struct {
 
 	history []llm.Message
 	size    Size
+	// turns counts Turn calls, and sizeTurn is the one size was taken in.
+	turns, sizeTurn int
 }
 
-// Size is how many tokens the conversation takes: the prompt of the latest
-// request and the reply it produced. Estimated is set where the server
-// reported no usage and the count was worked out from the text instead.
+// Size is how many tokens the conversation takes: the latest request's
+// prompt and what the model generated for it, its reasoning included.
+// Estimated is set where the server reported no usage and the count was
+// worked out from the text instead, which leaves the reasoning out.
 type Size struct {
 	Tokens    int
 	Estimated bool
 }
 
 // Size reports the conversation's size as of the latest reply, and false
-// before any reply has arrived.
+// where the latest turn ended before any reply arrived: the conversation has
+// grown since the last size, so that size no longer describes it.
 func (a *Agent) Size() (Size, bool) {
-	return a.size, a.size.Tokens > 0
+	return a.size, a.size.Tokens > 0 && a.sizeTurn == a.turns
 }
 
 // SetSystemPrompt starts the conversation over with the given system prompt.
@@ -85,6 +89,7 @@ func (a *Agent) SetSystemPrompt(prompt string) {
 // Turn sends one user message and runs the loop until the model answers.
 func (a *Agent) Turn(ctx context.Context, input string) (string, error) {
 	a.history = append(a.history, llm.Message{Role: llm.RoleUser, Content: input})
+	a.turns++
 	calls := 0
 	for range a.Limits.MaxSteps {
 		specs := a.Tools.Specs()
@@ -135,11 +140,13 @@ func (a *Agent) Turn(ctx context.Context, input string) (string, error) {
 }
 
 // measure records the conversation's size after a request. The latest
-// request's prompt already holds every earlier message, so its usage is the
-// whole conversation's size, never added to the size before it. Without
-// usage, the size is estimated from what the request sent and the reply.
+// request's prompt already holds every earlier message, so its usage replaces
+// the size before it rather than adding to it. Usage with no prompt count has
+// not measured the conversation, so it is estimated from what the request
+// sent and the reply instead, as where there is no usage at all.
 func (a *Agent) measure(reply llm.Message, specs []llm.ToolSpec) {
-	if u := reply.Usage; u != nil && u.PromptTokens+u.CompletionTokens > 0 {
+	a.sizeTurn = a.turns
+	if u := reply.Usage; u != nil && u.PromptTokens > 0 {
 		a.size = Size{Tokens: u.PromptTokens + u.CompletionTokens}
 		return
 	}
@@ -162,8 +169,9 @@ func messageBytes(m llm.Message) int {
 }
 
 // estimateTokens turns a byte count into tokens at the common rule of about
-// four characters a token. Counting UTF-8 bytes rather than characters errs
-// high for scripts outside ASCII, which take more tokens a character.
+// four characters a token. Counting UTF-8 bytes rather than characters counts
+// text outside ASCII higher, as such text takes more tokens a character; the
+// figure stays rough either way, and is reported as an estimate.
 func estimateTokens(bytes int) int {
 	return (bytes + 3) / 4
 }

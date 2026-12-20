@@ -20,6 +20,7 @@ import (
 // request for usage, as servers that do not know stream_options do.
 type standIn struct {
 	reportUsage bool
+	failFrom    int // the request number from which the server answers 500; 0 never
 	requests    []map[string]any
 }
 
@@ -37,6 +38,10 @@ func (s *standIn) start(t *testing.T) string {
 		}
 		s.requests = append(s.requests, req)
 		n := len(s.requests)
+		if s.failFrom > 0 && n >= s.failFrom {
+			http.Error(w, "out of memory", http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"reply %d\"}}]}\n\n", n)
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
@@ -117,6 +122,19 @@ func TestServerIgnoringTheUsageRequestGetsAnEstimate(t *testing.T) {
 	if !strings.Contains(out, "this conversation is about ") ||
 		!strings.Contains(out, "(an estimate: the server reported no usage), past its budget of 10") {
 		t.Errorf("no warning marked as an estimate:\n%s", out)
+	}
+}
+
+func TestNoWarningRepeatedAfterATurnWithNoReply(t *testing.T) {
+	// The first reply leaves the conversation past the budget; the second
+	// turn fails before any reply, so there is no new size to warn about.
+	server := &standIn{reportUsage: true, failFrom: 2}
+	out := session(t, server.start(t), 500, "one", "two")
+	if !strings.Contains(out, "[error: ") {
+		t.Fatalf("the second turn did not fail:\n%s", out)
+	}
+	if n := strings.Count(out, "past its budget"); n != 1 {
+		t.Errorf("%d warnings, want only the one after the reply:\n%s", n, out)
 	}
 }
 

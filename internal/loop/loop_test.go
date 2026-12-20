@@ -731,6 +731,35 @@ func TestHistoryIsKeptWholeHoweverLarge(t *testing.T) {
 	}
 }
 
+func TestUsageWithoutAPromptCountIsNotAMeasurement(t *testing.T) {
+	// A server reporting only the generated tokens has not measured the
+	// conversation, so its count must not stand in for the size.
+	text := strings.Repeat("a", 4000)
+	f := newFixture(t, llm.Message{Content: "ok", Usage: usage(0, 5)})
+	if _, err := f.agent.Turn(t.Context(), text); err != nil {
+		t.Fatal(err)
+	}
+	size, ok := f.agent.Size()
+	if !ok || !size.Estimated || size.Tokens < 1000 {
+		t.Errorf("size = %+v (%v), want an estimate of the 4000-byte conversation, not the 5 generated tokens", size, ok)
+	}
+}
+
+func TestTurnWithNoReplyReportsNoSize(t *testing.T) {
+	// The second turn fails before any reply, so there is no size of the
+	// conversation as it now stands; the first turn's must not stand in.
+	f := newFixture(t, llm.Message{Content: "one", Usage: usage(5000, 10)})
+	if _, err := f.agent.Turn(t.Context(), "first"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.agent.Turn(t.Context(), "second"); err == nil {
+		t.Fatal("the second turn succeeded, want the backend's error")
+	}
+	if size, ok := f.agent.Size(); ok {
+		t.Errorf("size = %+v after a turn with no reply, want none", size)
+	}
+}
+
 func TestNewConversationStartsWithNoSize(t *testing.T) {
 	f := newFixture(t, llm.Message{Content: "one", Usage: usage(10, 1)})
 	if _, err := f.agent.Turn(t.Context(), "hi"); err != nil {
