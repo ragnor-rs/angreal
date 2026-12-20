@@ -19,7 +19,7 @@ var started = time.Date(2026, 12, 21, 15, 30, 0, 0, time.UTC)
 
 func open(t *testing.T, dir string) *Writer {
 	t.Helper()
-	w, err := Open(dir, Header{Model: "qwen4", Backend: "http://127.0.0.1:8080/v1", Started: started})
+	w, err := Open(dir, Header{Model: "qwen4", ServerModels: []string{"qwen4", "spare"}, Backend: "http://127.0.0.1:8080/v1", Started: started})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func lines(t *testing.T, path string) []map[string]any {
 func TestTranscriptIsOwnerOnly(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "angreal", "transcripts")
 	w := open(t, dir)
-	for path, want := range map[string]os.FileMode{dir: 0o700, w.Path(): 0o600} {
+	for path, want := range map[string]os.FileMode{filepath.Dir(dir): 0o700, dir: 0o700, w.Path(): 0o600} {
 		info, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)
@@ -63,20 +63,27 @@ func TestTranscriptIsOwnerOnly(t *testing.T) {
 }
 
 func TestAnExistingOpenFolderIsNarrowedToOwnerOnly(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "transcripts")
-	if err := os.Mkdir(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dir, 0o755); err != nil { // past the umask
-		t.Fatal(err)
+	// The state folder may already exist looser, made by the audit log or by
+	// hand; so may the transcript folder.
+	state := filepath.Join(t.TempDir(), "angreal")
+	dir := filepath.Join(state, "transcripts")
+	for _, d := range []string{state, dir} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, 0o755); err != nil { // past the umask
+			t.Fatal(err)
+		}
 	}
 	open(t, dir)
-	info, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != 0o700 {
-		t.Errorf("folder mode = %o, want 700", got)
+	for _, d := range []string{state, dir} {
+		info, err := os.Stat(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o700 {
+			t.Errorf("%s mode = %o, want 700", d, got)
+		}
 	}
 }
 
@@ -156,8 +163,9 @@ func TestEntriesAreJSONLinesNamingRoleOrToolAndTime(t *testing.T) {
 		t.Fatalf("%d lines, want a session entry and 5 more", len(got))
 	}
 	head := got[0]
-	if head["type"] != TypeSession || head["model"] != "qwen4" || head["backend"] != "http://127.0.0.1:8080/v1" ||
-		head["started"] != "2026-12-21T15:30:00Z" {
+	if head["type"] != TypeSession || head["role"] != RoleAngreal || head["model"] != "qwen4" ||
+		head["backend"] != "http://127.0.0.1:8080/v1" || head["started"] != "2026-12-21T15:30:00Z" ||
+		fmt.Sprint(head["server_models"]) != "[qwen4 spare]" {
 		t.Errorf("session entry = %v", head)
 	}
 	for i, e := range got {
@@ -223,7 +231,7 @@ func TestAKilledSessionLeavesWholeLines(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestAKilledSessionLeavesWholeLines$") //nolint:gosec // the test binary itself
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAKilledSessionLeavesWholeLines$")
 	cmd.Env = append(os.Environ(), "ANGREAL_TRANSCRIPT_CHILD="+dir)
 	out, err := cmd.StdoutPipe()
 	if err != nil {

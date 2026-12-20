@@ -11,6 +11,9 @@ is not covered at all, so this hook refuses:
 - a shell command that names the transcript folder, or angreal's state folder
   or the state directory around it, in any of the usual spellings (~, $HOME,
   ${XDG_STATE_HOME}, an absolute path, any letter case, quoted or escaped);
+- a shell command with a word that, expanded as the shell would (variables,
+  ~, braces, globs, relative to the working folder), is a path inside
+  angreal's state folder or a folder below the home folder that holds it;
 - a shell command run from inside angreal's state folder;
 - a Read, Grep, Glob or NotebookEdit call whose path is inside the transcript
   folder, or whose search root holds it.
@@ -21,10 +24,13 @@ caught. Claude Code's sandbox (sandbox.filesystem.denyRead) is what closes
 that.
 
 The hook reads the call as JSON on stdin and refuses with exit status 2,
-giving its reason on stderr, which Claude Code shows. Anything it cannot read
-is refused too. Standard library only.
+giving its reason on stderr, which Claude Code shows. Anything it cannot read,
+and any failure of its own, is refused too: Claude Code blocks a call only on
+exit status 2, so the hook command is run as `... || exit 2`, which also
+refuses when the interpreter cannot be started. Standard library only.
 """
 
+import glob
 import json
 import os
 import re
@@ -83,13 +89,65 @@ def named_in_text(text):
     return None
 
 
+MAX_EXPANSIONS = 1000
+
+
+def expand_braces(word):
+    """The words a shell's brace expansion makes of word, innermost first."""
+    out, todo = [], [word]
+    while todo and len(out) + len(todo) <= MAX_EXPANSIONS:
+        w = todo.pop()
+        m = re.search(r"\{([^{}]*,[^{}]*)\}", w)
+        if not m:
+            out.append(w)
+            continue
+        todo.extend(w[: m.start()] + part + w[m.end():] for part in m.group(1).split(","))
+    return out + todo
+
+
+def shell_paths(command, cwd):
+    """Every path the words of command can name, as a shell would expand them:
+    quotes and escapes taken out, variables, ~, braces and globs expanded, and
+    relative words taken from cwd."""
+    text = re.sub(r"[\"'\\`]", "", command)
+    for word in re.split(r"[\s;&|()<>=]+", text):
+        if not word:
+            continue
+        word = os.path.expandvars(word)
+        for w in expand_braces(word):
+            w = os.path.join(cwd, os.path.expanduser(w))
+            if re.search(r"[*?\[]", w):
+                yield from glob.glob(w)[:MAX_EXPANSIONS]
+            else:
+                yield w
+
+
+def reaches_state(path):
+    """The reason path reaches angreal's state folder, or None: it lies inside
+    the folder, or is a folder below the home folder that holds it."""
+    home = os.path.expanduser("~")
+    for folder in state_dirs():
+        if within(path, folder):
+            return "it names a path inside angreal's state folder"
+        if within(folder, path) and within(path, home) and canonical(path) != canonical(home):
+            return "it names a folder that holds angreal's state folder"
+    return None
+
+
 def refusal_for_bash(tool_input, cwd):
     command = tool_input.get("command")
     if not isinstance(command, str):
         return "the command could not be read"
     if cwd and any(within(cwd, d) for d in state_dirs()):
         return "it runs inside angreal's state folder"
-    return named_in_text(command)
+    reason = named_in_text(command)
+    if reason:
+        return reason
+    for path in shell_paths(command, cwd or os.getcwd()):
+        reason = reaches_state(path)
+        if reason:
+            return reason
+    return None
 
 
 def refusal_for_file_tool(tool_input, cwd):
@@ -123,12 +181,15 @@ def main():
     except (ValueError, AttributeError) as err:
         print(f"angreal-transcript-guard: refused: the hook input could not be read ({err})", file=sys.stderr)
         return 2
-    if tool == "Bash":
-        reason = refusal_for_bash(tool_input, cwd)
-    elif tool in FILE_TOOLS:
-        reason = refusal_for_file_tool(tool_input, cwd)
-    else:
-        reason = None
+    try:
+        if tool == "Bash":
+            reason = refusal_for_bash(tool_input, cwd)
+        elif tool in FILE_TOOLS:
+            reason = refusal_for_file_tool(tool_input, cwd)
+        else:
+            reason = None
+    except Exception as err:  # noqa: BLE001 - any failure refuses: Claude Code blocks only on exit 2
+        reason = f"the guard failed ({type(err).__name__}: {err})"
     if reason is None:
         return 0
     print(

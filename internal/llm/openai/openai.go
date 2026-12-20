@@ -38,7 +38,13 @@ type Client struct {
 	baseURL  string
 	sampling Sampling
 	http     *http.Client
+	// models is what the server listed at its Check.
+	models []string
 }
+
+// Models is the model ids the server listed when Check asked it, in its
+// order; nil before Check succeeds.
+func (c *Client) Models() []string { return c.models }
 
 // New returns a client for the API rooted at baseURL, e.g.
 // http://127.0.0.1:8080/v1. Requests are bounded by their context, not by a
@@ -426,10 +432,16 @@ func (c *Client) Check(ctx context.Context) error {
 	// A server that answers 200 on every path (a web app, a proxy's index
 	// page) is not a model server: the model list must decode.
 	var models struct {
-		Data []json.RawMessage `json:"data"`
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&models); err != nil || models.Data == nil {
 		return fmt.Errorf("the server at %s did not answer %s/models with a model list; is this an OpenAI-compatible API root?", c.baseURL, c.baseURL)
+	}
+	c.models = make([]string, 0, len(models.Data))
+	for _, m := range models.Data {
+		c.models = append(c.models, m.ID)
 	}
 	return nil
 }

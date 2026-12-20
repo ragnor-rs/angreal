@@ -824,6 +824,7 @@ func TestTranscriptHoldsTheWholeConversationInOrder(t *testing.T) {
 	f := newFixture(t,
 		toolsReply(
 			call("auto_tool", `{"text":"`+long+`"}`),
+			call("confirm_tool", `{"text":"ran confirmed"}`),
 			call("confirm_tool", `{"text":"x"}`),
 			call("deny_tool", `{}`),
 			call("no_such_tool", `{}`),
@@ -832,7 +833,8 @@ func TestTranscriptHoldsTheWholeConversationInOrder(t *testing.T) {
 		),
 		llm.Message{Content: "done"},
 	)
-	f.agent.Limits.MaxToolCalls = 5
+	f.agent.Limits.MaxToolCalls = 6
+	f.agent.Confirm = &answers{true, false} // the first confirm allowed, the second declined
 	path := f.withTranscript(t)
 	if _, err := f.agent.Turn(t.Context(), "hello"); err != nil {
 		t.Fatal(err)
@@ -844,11 +846,12 @@ func TestTranscriptHoldsTheWholeConversationInOrder(t *testing.T) {
 		order = append(order, who(e))
 	}
 	want := []string{
-		"session",
+		"session angreal",
 		"message system",
 		"message user",
 		"message assistant",
 		"tool_call auto_tool auto", "message tool auto_tool",
+		"tool_call confirm_tool confirmed", "message tool confirm_tool",
 		"tool_call confirm_tool declined", "message tool confirm_tool",
 		"tool_call deny_tool denied", "message tool deny_tool",
 		"tool_call no_such_tool unknown", "message tool no_such_tool",
@@ -859,24 +862,27 @@ func TestTranscriptHoldsTheWholeConversationInOrder(t *testing.T) {
 	if strings.Join(order, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("transcript order:\n%s\nwant:\n%s", strings.Join(order, "\n"), strings.Join(want, "\n"))
 	}
-	if got[1]["content"] != "sys" || got[2]["content"] != "hello" || got[16]["content"] != "done" {
-		t.Errorf("system, user or final reply content is wrong: %v %v %v", got[1], got[2], got[16])
+	if got[1]["content"] != "sys" || got[2]["content"] != "hello" || got[18]["content"] != "done" {
+		t.Errorf("system, user or final reply content is wrong: %v %v %v", got[1], got[2], got[18])
 	}
-	if calls := got[3]["tool_calls"].([]any); len(calls) != 6 {
-		t.Errorf("assistant entry holds %d tool calls, want 6", len(calls))
+	if calls := got[3]["tool_calls"].([]any); len(calls) != 7 {
+		t.Errorf("assistant entry holds %d tool calls, want 7", len(calls))
 	}
-	if got[12]["error"] == nil || got[12]["arguments"] != "{bad" {
-		t.Errorf("the failed call's error or arguments are missing: %v", got[12])
+	if got[14]["error"] == nil || got[14]["arguments"] != "{bad" {
+		t.Errorf("the failed call's error or arguments are missing: %v", got[14])
 	}
-	if args := got[6]["arguments"].(map[string]any); args["text"] != "x" {
+	if args := got[6]["arguments"].(map[string]any); args["text"] != "ran confirmed" {
 		t.Errorf("tool call arguments = %v", got[6]["arguments"])
+	}
+	if got[7]["content"] != "ran confirmed" {
+		t.Errorf("the confirmed call's result = %v, want its output", got[7]["content"])
 	}
 	// Each result is recorded as the model received it, cap and all.
 	results := f.toolResults()
 	if !strings.Contains(results[0], "[truncated") {
 		t.Fatalf("the long result was not capped: %d bytes", len(results[0]))
 	}
-	for i, line := range []int{5, 7, 9, 11, 13, 15} {
+	for i, line := range []int{5, 7, 9, 11, 13, 15, 17} {
 		if got[line]["content"] != results[i] {
 			t.Errorf("result %d in the transcript = %q, the model got %q", i, got[line]["content"], results[i])
 		}
@@ -884,6 +890,18 @@ func TestTranscriptHoldsTheWholeConversationInOrder(t *testing.T) {
 			t.Errorf("result %d does not name its call", i)
 		}
 	}
+}
+
+// answers is a confirmer that gives its answers in order, then declines.
+type answers []bool
+
+func (a *answers) Confirm(context.Context, string, json.RawMessage, string) (bool, error) {
+	if len(*a) == 0 {
+		return false, nil
+	}
+	yes := (*a)[0]
+	*a = (*a)[1:]
+	return yes, nil
 }
 
 // cancelling is a backend whose second request is cut short by Ctrl-C.
@@ -915,7 +933,7 @@ func TestTranscriptKeepsWhatCameBeforeACancelledTurn(t *testing.T) {
 	for _, e := range transcriptLines(t, path) {
 		order = append(order, who(e))
 	}
-	want := "session\nmessage system\nmessage user\nmessage assistant\ntool_call auto_tool auto\nmessage tool auto_tool"
+	want := "session angreal\nmessage system\nmessage user\nmessage assistant\ntool_call auto_tool auto\nmessage tool auto_tool"
 	if got := strings.Join(order, "\n"); got != want {
 		t.Errorf("transcript after Ctrl-C:\n%s\nwant:\n%s", got, want)
 	}
@@ -934,7 +952,7 @@ func TestTranscriptKeepsWhatCameBeforeATurnFailed(t *testing.T) {
 	for _, e := range transcriptLines(t, path) {
 		order = append(order, who(e)+" "+fmt.Sprint(e["content"]))
 	}
-	want := "session <nil>\nmessage system sys\nmessage user one\nmessage assistant first answer\nmessage user two"
+	want := "session angreal <nil>\nmessage system sys\nmessage user one\nmessage assistant first answer\nmessage user two"
 	if got := strings.Join(order, "\n"); got != want {
 		t.Errorf("transcript:\n%s\nwant:\n%s", got, want)
 	}

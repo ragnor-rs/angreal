@@ -307,6 +307,23 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+func TestCheckKeepsTheModelsTheServerListed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"qwen4-abl","object":"model"},{"id":"other"}]}`)
+	}))
+	defer srv.Close()
+	c := New(srv.URL+"/v1", Sampling{})
+	if c.Models() != nil {
+		t.Errorf("models before Check = %v, want none", c.Models())
+	}
+	if err := c.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.Models(), ","); got != "qwen4-abl,other" {
+		t.Errorf("models = %q, want the server's list in its order", got)
+	}
+}
+
 func TestReasoningEffortIsSentAsChatTemplateArguments(t *testing.T) {
 	for effort, want := range map[string]string{
 		"off":  `{"enable_thinking":false,"reasoning_effort":"off"}`,

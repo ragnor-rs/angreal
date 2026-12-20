@@ -109,7 +109,7 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	transcriptLine := "off (transcripts.enabled = false in the settings)"
 	if settings.Transcripts.Enabled {
 		record, err = transcript.Open(settings.TranscriptDir, transcript.Header{
-			Model: settings.Model, Backend: b.URL, Started: time.Now(),
+			Model: settings.Model, ServerModels: client.Models(), Backend: b.URL, Started: time.Now(),
 		})
 		if err != nil {
 			transcriptLine = "NOT RECORDED — " + err.Error()

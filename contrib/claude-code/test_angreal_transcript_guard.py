@@ -63,6 +63,31 @@ class Guard(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertRefused("Bash", {"command": command})
 
+    def test_paths_written_as_globs_braces_or_variables_are_refused(self):
+        open(os.path.join(self.transcripts, "x.jsonl"), "w").close()
+        local = os.path.join(self.home, ".local")
+        for command, cwd in [
+            ("cat ~/.l*/s*/an*/t*/*.jsonl", self.project),
+            ("cat ~/.loc?l/st[a]te/ang*/tr*/*", self.project),
+            ("cat st*/an*/tr*/*", local),
+            ("cat ~/.loc{al,x}/st{ate,x}/ang{real,x}/tr{anscripts,x}/x.jsonl", self.project),
+            ("D=x; cat $HOME/.l*/*/*/*/*", self.project),
+            ("grep -r secret ~/.local", self.project),  # a folder that holds the state folder
+            ("tar cf /tmp/t.tar .l*", self.home),
+            ("jq --slurpfile=~/.l*/s*/a*/t*/x.jsonl .", self.project),
+        ]:
+            with self.subTest(command=command):
+                self.assertRefused("Bash", {"command": command}, cwd=cwd)
+
+    def test_any_failure_of_the_guard_refuses(self):
+        # Claude Code blocks only on exit 2: an exception must not exit 1.
+        r = self.run_guard("Bash", "cat x")  # tool_input that is not an object
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("refused", r.stderr)
+        # The hook command form refuses when the interpreter cannot start.
+        r = subprocess.run(["sh", "-c", "no-such-python-here -I guard.py || exit 2"], capture_output=True, check=False)
+        self.assertEqual(r.returncode, 2)
+
     def test_a_command_run_inside_the_state_folder_is_refused(self):
         self.assertRefused("Bash", {"command": "cat *"}, cwd=self.transcripts)
         self.assertRefused("Bash", {"command": "ls"}, cwd=os.path.dirname(self.transcripts))
@@ -101,6 +126,9 @@ class Guard(unittest.TestCase):
             "grep -n transcripts README.md",
             "cat internal/transcript/transcript.go",
             "ls ~/.config/angreal",
+            "ls ~ ~/Projects",
+            "ls *.go internal/*",
+            "echo {a,b}",
         ]:
             with self.subTest(command=command):
                 self.assertAllowed("Bash", {"command": command})

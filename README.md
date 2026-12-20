@@ -271,8 +271,8 @@ Each session gets a file of its own in the `transcripts` folder of angreal's sta
 `XDG_STATE_HOME` is not set (on macOS too). The start banner names the session's file.
 
 A transcript is JSON Lines, one object per line, readable without angreal. The first line
-(`"type": "session"`) records when the session started, the model the settings name and the
-server's address. Then, in order, each `"type": "message"` line holds a message of the
+(`"type": "session"`, `"role": "angreal"`) records when the session started, the model the settings
+name, the models the server listed at start (`server_models`) and the server's address. Then, in order, each `"type": "message"` line holds a message of the
 conversation (system prompt, your messages, the model's replies with any tool calls it asked for
 and the model the server says produced them, and each tool result as the model received it), and
 each `"type": "tool_call"` line holds a tool call's arguments and the decision taken on it (`auto`,
@@ -303,10 +303,14 @@ in any project:
 2. Merge `settings-snippet.json` into `~/.claude/settings.json`. Its `Read` deny rules cover Claude
    Code's file tools. Its `PreToolUse` hook refuses Read, Grep, Glob and NotebookEdit calls inside
    the transcript folder, and shell commands (`cat`, `head`, `jq`, `grep`, `cp` and the like) that
-   name it, the state folder around it, or `XDG_STATE_HOME`, or that run from inside it.
+   name it, the state folder around it, or `XDG_STATE_HOME`, or that run from inside it. A path
+   written as a glob, with braces or through a variable is expanded as the shell would expand it
+   before it is checked. The hook command ends in `|| exit 2`, because Claude Code blocks a call
+   only on exit status 2: a guard that fails or cannot start then refuses rather than letting the
+   call through.
 
 If you set `XDG_STATE_HOME`, add deny rules for that folder as well. The hook works on a
-command's text, so a command that reaches the folder without naming it (a `find` over your home
+command's words, so a command that reaches the folder without naming it (a `find` over your home
 folder, say) is not caught. Claude Code's sandbox (`sandbox.filesystem.denyRead`) is what closes
 that. None of this stops you from reading your own transcripts.
 

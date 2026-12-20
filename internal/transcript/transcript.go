@@ -29,6 +29,9 @@ type Header struct {
 	// Model is the model the settings name; empty when the server uses the
 	// model it has loaded. Each reply records the model the server named.
 	Model string
+	// ServerModels is what the server listed as its models at the start, so
+	// a session with no settings model and no reply still says what ran.
+	ServerModels []string
 	// Backend is the model server's base URL.
 	Backend string
 	Started time.Time
@@ -50,12 +53,18 @@ const (
 	TypeToolCall = "tool_call"
 )
 
+// RoleAngreal is the role of the session entry: angreal itself, not a
+// participant in the conversation.
+const RoleAngreal = "angreal"
+
 type sessionEntry struct {
-	Time    time.Time `json:"time"`
-	Type    string    `json:"type"`
-	Started time.Time `json:"started"`
-	Model   string    `json:"model"`
-	Backend string    `json:"backend"`
+	Time         time.Time `json:"time"`
+	Type         string    `json:"type"`
+	Role         string    `json:"role"`
+	Started      time.Time `json:"started"`
+	Model        string    `json:"model"`
+	ServerModels []string  `json:"server_models"`
+	Backend      string    `json:"backend"`
 }
 
 type messageEntry struct {
@@ -86,16 +95,19 @@ type toolCallEntry struct {
 	Error      string          `json:"error,omitempty"`
 }
 
-// Open starts a new transcript in dir, creating dir owner-only and narrowing
-// it to owner-only if it exists. The file is always new: an earlier session's
-// transcript, or one another session is writing, is never opened.
+// Open starts a new transcript in dir. dir and the folder holding it
+// (angreal's state folder) are created owner-only, or narrowed to owner-only
+// where they exist. The file is always new: an earlier session's transcript,
+// or one another session is writing, is never opened.
 func Open(dir string, h Header) (*Writer, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // G703: the folder comes from angreal's settings, never from the model
 		return nil, fmt.Errorf("transcript: %w", err)
 	}
 	// MkdirAll leaves an existing folder's mode alone.
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("transcript: %w", err)
+	for _, d := range []string{filepath.Dir(dir), dir} {
+		if err := os.Chmod(d, 0o700); err != nil { //nolint:gosec // G302: a folder needs its search bit to be entered; 0700 is owner-only
+			return nil, fmt.Errorf("transcript: %w", err)
+		}
 	}
 	f, path, err := create(dir, h.Started)
 	if err != nil {
@@ -103,8 +115,8 @@ func Open(dir string, h Header) (*Writer, error) {
 	}
 	w := &Writer{f: f, path: path}
 	if err := w.write(sessionEntry{
-		Time: time.Now().UTC(), Type: TypeSession,
-		Started: h.Started.UTC(), Model: h.Model, Backend: h.Backend,
+		Time: time.Now().UTC(), Type: TypeSession, Role: RoleAngreal,
+		Started: h.Started.UTC(), Model: h.Model, ServerModels: h.ServerModels, Backend: h.Backend,
 	}); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("transcript %s: %w", path, err)

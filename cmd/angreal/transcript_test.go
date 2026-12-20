@@ -23,7 +23,7 @@ func toolServer(t *testing.T) string {
 	n := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {
-			_, _ = io.WriteString(w, `{"data":[]}`)
+			_, _ = io.WriteString(w, `{"data":[{"id":"listed-model"}]}`)
 			return
 		}
 		n++
@@ -98,7 +98,7 @@ func TestASessionLeavesATranscriptNamedAtStart(t *testing.T) {
 		order = append(order, fmt.Sprintf("%v %v%v %v", e["type"], e["role"], e["tool"], e["decision"]))
 	}
 	want := []string{
-		"session <nil><nil> <nil>",
+		"session angreal<nil> <nil>",
 		"message system<nil> <nil>",
 		"message user<nil> <nil>",
 		"message assistant<nil> <nil>",
@@ -109,8 +109,8 @@ func TestASessionLeavesATranscriptNamedAtStart(t *testing.T) {
 	if strings.Join(order, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("transcript:\n%s\nwant:\n%s", strings.Join(order, "\n"), strings.Join(want, "\n"))
 	}
-	if got[0]["model"] != "configured-model" || got[0]["started"] == nil {
-		t.Errorf("session entry = %v, want the configured model and the start time", got[0])
+	if got[0]["model"] != "configured-model" || got[0]["started"] == nil || fmt.Sprint(got[0]["server_models"]) != "[listed-model]" {
+		t.Errorf("session entry = %v, want the configured model, the server's model list and the start time", got[0])
 	}
 	if got[3]["model"] != "served-model" {
 		t.Errorf("reply entry = %v, want the model the server named", got[3])
