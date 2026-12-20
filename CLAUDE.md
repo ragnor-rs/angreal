@@ -73,7 +73,7 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 - **No custom wrapper scripts around mlx-lm.** Use vanilla `mlx_lm.server`; all chat UX lives in angreal. The harness must separate reasoning from the answer (and never feed it back as user-visible content), and allow a large `max_tokens` (≥ 8192).
 - **Sampling defaults:** temperature 1.0, top_p 0.95, top_k 20.
 - **Memory constraints (48 GB Mac):**
-  - The macOS GPU cap must be raised once per boot: `sudo sysctl iogpu.wired_limit_mb=42000`. angreal should check `sysctl -n iogpu.wired_limit_mb` at startup and print that command if it is lower, rather than letting Metal fail with `Insufficient Memory`.
+  - The macOS GPU cap must be raised once per boot: `sudo sysctl iogpu.wired_limit_mb=42000`. With `backend.min_gpu_wired_limit_mb = 42000` in the settings, angreal reads the cap at startup and prints that command if it is lower, rather than letting Metal fail with `Insufficient Memory`; the built-in defaults set no minimum, so nothing is checked without it.
   - Only one model instance fits in memory. The server cannot run alongside `mlx_lm.chat`.
 - **Context:** the model allows 1M tokens, but the practical budget here is 32K–64K. PR #2140 has a known cache leak that can crash Metal at around 15K generated tokens. angreal should track token usage per conversation and warn, or summarize older turns, past a configurable limit.
 - **Facts:** the model can invent citations (observed: fabricated study authors). Settings meant for factual discussion should encourage `web_search` for verification.

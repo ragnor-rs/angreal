@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -50,17 +52,36 @@ func gpuCapNotice(ctx context.Context, goos string, minimum *int64, read func(co
 }
 
 // readWiredLimit reads the GPU wired memory cap from sysctl, run by its path
-// with a fixed argument list and no shell. The context bounds it, and
-// WaitDelay keeps a child that leaves its output open from holding start.
+// with a fixed argument list and no shell.
 func readWiredLimit(ctx context.Context) (string, error) {
-	cmd := exec.CommandContext(ctx, "/usr/sbin/sysctl", "-n", "iogpu.wired_limit_mb")
-	cmd.WaitDelay = time.Second
+	return runBounded(ctx, "/usr/sbin/sysctl", "-n", "iogpu.wired_limit_mb")
+}
+
+// runBounded runs a program and returns what it printed. The context bounds
+// it, and WaitDelay keeps a child that leaves its output open from holding the
+// caller after it exits or is stopped. A failure carries what the program
+// wrote to stderr, which says why.
+func runBounded(ctx context.Context, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // name and args are fixed by the callers (readWiredLimit, tests), never model input
+	cmd.WaitDelay = waitDelay
 	out, err := cmd.Output()
-	if ctx.Err() != nil {
-		return "", fmt.Errorf("sysctl gave no answer within %s", gpuCapTimeout)
-	}
-	if err != nil {
-		return "", fmt.Errorf("sysctl failed: %w", err)
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return "", fmt.Errorf("%s gave no answer in time", filepath.Base(name))
+	case ctx.Err() != nil:
+		return "", fmt.Errorf("reading it was cancelled: %w", ctx.Err())
+	case err != nil:
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			if msg := strings.TrimSpace(string(exit.Stderr)); msg != "" {
+				return "", fmt.Errorf("%s failed: %s (%w)", filepath.Base(name), msg, err)
+			}
+		}
+		return "", fmt.Errorf("%s failed: %w", filepath.Base(name), err)
 	}
 	return string(out), nil
 }
+
+// waitDelay is how long runBounded waits for a program's output to close
+// once the program has exited or been stopped.
+const waitDelay = time.Second

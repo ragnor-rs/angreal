@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func minimum(mb int64) *int64 { return &mb }
@@ -89,26 +90,63 @@ func TestGPUCapNotCheckedSaysWhy(t *testing.T) {
 	}
 }
 
-func TestGPUCapReadIsBoundedInTime(t *testing.T) {
-	// A reader that only returns when its context ends stands in for a
-	// sysctl that never answers.
-	hang := func(ctx context.Context) (string, error) {
-		<-ctx.Done()
-		return "", errors.New("sysctl gave no answer within 3s")
+func TestGPUCapReadIsGivenADeadline(t *testing.T) {
+	var deadline time.Time
+	var bounded bool
+	read := func(ctx context.Context) (string, error) {
+		deadline, bounded = ctx.Deadline()
+		return "42000", nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // stands in for the timeout having passed
+	gpuCapNotice(context.Background(), "darwin", minimum(42000), read)
+	end := time.Now()
+	if !bounded {
+		t.Fatal("the cap was read with no deadline, so a sysctl that never answers would hang start")
+	}
+	if limit := end.Add(gpuCapTimeout); deadline.After(limit) {
+		t.Errorf("deadline %s from now, want at most %s", time.Until(deadline), gpuCapTimeout)
+	}
+}
+
+func TestGPUCapReadThatTimesOutSaysSo(t *testing.T) {
+	hang := func(ctx context.Context) (string, error) { return runBounded(ctx, "sleep", "30") }
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
 	got := gpuCapNotice(ctx, "darwin", minimum(42000), hang)
-	if !strings.Contains(got, "not checked") || !strings.Contains(got, "no answer") {
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("check took %s against a program that never answers", elapsed)
+	}
+	if !strings.Contains(got, "not checked") || !strings.Contains(got, "no answer in time") {
 		t.Errorf("notice %q does not say the cap was not checked for want of an answer", got)
 	}
 }
 
-func TestReadWiredLimitGivesUpWhenTheContextEnds(t *testing.T) {
+func TestRunBoundedDoesNotWaitOnOutputLeftOpen(t *testing.T) {
+	// The program exits at once, but a child it leaves behind keeps its
+	// output open for 30 seconds.
+	start := time.Now()
+	_, err := runBounded(context.Background(), "sh", "-c", "sleep 30 & echo 1")
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Errorf("runBounded waited %s on output a leftover child held open", elapsed)
+	}
+	if err == nil {
+		t.Error("output cut off by the wait delay was taken as a reading")
+	}
+}
+
+func TestRunBoundedSaysWhyAProgramFailed(t *testing.T) {
+	_, err := runBounded(context.Background(), "sh", "-c", "echo 'unknown oid' >&2; exit 1")
+	if err == nil || !strings.Contains(err.Error(), "unknown oid") || !strings.Contains(err.Error(), "exit status 1") {
+		t.Errorf("error %v does not carry the program's stderr and exit status", err)
+	}
+}
+
+func TestRunBoundedSaysWhenItWasCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := readWiredLimit(ctx); err == nil || !strings.Contains(err.Error(), "no answer") {
-		t.Errorf("readWiredLimit on an ended context = %v, want a no-answer error", err)
+	_, err := runBounded(ctx, "sleep", "30")
+	if err == nil || !strings.Contains(err.Error(), "cancelled") || strings.Contains(err.Error(), "in time") {
+		t.Errorf("error %v does not say the read was cancelled", err)
 	}
 }
 

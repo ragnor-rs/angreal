@@ -118,13 +118,13 @@ enabled = ["read_file", "list_dir"]
 
 On Apple Silicon, macOS caps how much memory the GPU may wire, and a large model can need more
 than the default allows. The server then fails mid-conversation with a Metal
-`Insufficient Memory` error. Set `backend.min_gpu_wired_limit_mb` to what your model needs (for
-example 42000 on a 48 GB Mac running a model of about 34 GB) and angreal reads the cap at start,
-before the first prompt. If the cap is lower, which includes `0`, the system default, angreal
-prints the current value, the minimum and the command that raises the cap:
+`Insufficient Memory` error. Set `backend.min_gpu_wired_limit_mb` to what your model needs and angreal
+reads the cap at start, before the first prompt. If the cap is lower, which includes `0`, the
+system default, angreal prints the current value, the minimum and the command that raises the cap
+to it:
 
 ```sh
-sudo sysctl iogpu.wired_limit_mb=42000
+sudo sysctl iogpu.wired_limit_mb=<the minimum>
 ```
 
 angreal never runs this itself. The cap resets at every reboot, so the warning comes back after
