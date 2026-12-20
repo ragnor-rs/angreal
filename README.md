@@ -87,6 +87,9 @@ top_k = 20                         # 0 leaves it to the server
 # Sent to the chat template: "xhigh", "high", "low" or "off" ("off" also sends
 # enable_thinking = false). Left out, the server's default applies.
 # reasoning_effort = "low"
+# macOS only: the GPU wired memory cap, in MB, the model server needs. When set,
+# angreal warns at start if the cap is lower (see below). Left out, nothing is checked.
+# min_gpu_wired_limit_mb = 42000
 
 [paths]
 # Folders the model may read. Relative paths are taken from the folder angreal
@@ -110,6 +113,24 @@ enabled = ["read_file", "list_dir"]
 # Override a tool's default permission: "auto", "confirm" or "deny".
 # list_dir = "confirm"
 ```
+
+## The GPU memory cap on macOS
+
+On Apple Silicon, macOS caps how much memory the GPU may wire, and a large model can need more
+than the default allows. The server then fails mid-conversation with a Metal
+`Insufficient Memory` error. Set `backend.min_gpu_wired_limit_mb` to what your model needs (for
+example 42000 on a 48 GB Mac running a model of about 34 GB) and angreal reads the cap at start,
+before the first prompt. If the cap is lower, which includes `0`, the system default, angreal
+prints the current value, the minimum and the command that raises the cap:
+
+```sh
+sudo sysctl iogpu.wired_limit_mb=42000
+```
+
+angreal never runs this itself. The cap resets at every reboot, so the warning comes back after
+one. On another OS, or when the cap cannot be read, angreal says it was not checked and starts
+normally. The check reads the machine angreal runs on, so it only means something when the model
+server runs on the same machine.
 
 ## Reading the audit log
 

@@ -29,7 +29,7 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 - **Loop:** send conversation and tool schemas to the model, execute requested tool calls (after permission checks), return results, repeat until a final answer or the step limit.
 - **Backend:** an OpenAI-compatible `/v1/chat/completions` client with tool calling. The primary target is `mlx_lm.server` (see "Model backend" below). It sits behind a small interface: base URL, model, and sampling params come from the settings, so Ollama (`/v1` endpoint) or other servers work without code changes.
 - **Ter'angreal:** each tool is self-contained: name, description, JSON schema, implementation, and default permission level.
-- **Settings:** one TOML file (`angreal/settings.toml` in the XDG config home) selecting backend, model, sampling, reasoning effort and display, system prompt, enabled tools, allowed paths, and limits. Absent file → built-in defaults (local mlx_lm.server, read-only tools over the startup directory). Decoded strictly: unknown keys are an error.
+- **Settings:** one TOML file (`angreal/settings.toml` in the XDG config home) selecting backend, model, sampling, reasoning effort and display, the minimum macOS GPU memory cap to warn below, system prompt, enabled tools, allowed paths, and limits. Absent file → built-in defaults (local mlx_lm.server, read-only tools over the startup directory). Decoded strictly: unknown keys are an error.
 
 ## Initial ter'angreal
 

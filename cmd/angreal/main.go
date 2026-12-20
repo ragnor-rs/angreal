@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"time"
 
@@ -51,6 +52,11 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	settings, from, err := config.Load(env)
 	if err != nil {
 		return err
+	}
+	// Before the backend check, so the warning is seen even when the server
+	// failed because of the cap.
+	if notice := gpuCapNotice(context.Background(), runtime.GOOS, settings.Backend.MinGPUWiredLimitMB, readWiredLimit); notice != "" {
+		_, _ = fmt.Fprintln(stdout, notice)
 	}
 
 	readable, err := terangreal.OpenRoots(settings.Paths.Readable)
