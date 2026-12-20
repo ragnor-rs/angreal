@@ -33,6 +33,8 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   cannot reach outside them. Folders inside other users' homes, or containing them, are refused.
 - Asks you before any tool marked `confirm` runs, and never runs a tool marked `deny`.
 - Caps steps per turn, tool calls per turn, tool output and file reads.
+- Warns you when a conversation grows past a token budget, so you can start a fresh one before the
+  model slows down or its server runs out of memory.
 - Writes every tool call — run, declined, denied, refused, unknown or over a cap — to an audit log, one
   JSON object per line. If the log cannot be written, the session stops rather than run unlogged.
 
@@ -112,6 +114,7 @@ max_tool_calls_per_turn = 8
 max_tool_output_bytes = 32768  # at least 256; longer results are cut, and the model is told
                                # (search_files stops ripgrep once its results pass this)
 max_read_bytes = 262144        # longer files are cut, and the model is told
+token_budget = 32768           # conversation size past which you are warned
 
 [display]
 reasoning = "dimmed"           # or "hidden": a [thinking…] sign instead of the reasoning
@@ -123,6 +126,23 @@ enabled = ["read_file", "list_dir", "search_files"]
 # Override a tool's default permission: "auto", "confirm" or "deny".
 # list_dir = "confirm"
 ```
+
+## Long conversations
+
+Every request sends the whole conversation, so it grows with each turn, and a local model slows
+down, or its server runs out of memory, well before the model's nominal context limit.
+`limits.token_budget` is the size, in tokens, past which angreal warns you: after every reply that
+leaves the conversation past it, angreal prints its size and the budget. angreal never drops or
+shortens earlier messages to stay under it. To start a fresh conversation, press Ctrl-D and start
+angreal again.
+
+The size is the token count the server reports for the latest request: the prompt it was sent and
+everything the model generated, its reasoning included (angreal asks for it with
+`stream_options.include_usage`; `mlx_lm.server` and Ollama report it). Reasoning is not sent back
+to the model, so with thinking on this runs above what the next request will carry, which is the
+side to err on. Where the server reports no usage, angreal estimates the size from the
+conversation's text at about four bytes a token, leaving the reasoning out, and the warning says it
+is an estimate.
 
 ## The GPU memory cap on macOS
 
