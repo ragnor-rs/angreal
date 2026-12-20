@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/ragnor-rs/angreal/internal/audit"
 	"github.com/ragnor-rs/angreal/internal/llm"
+	"github.com/ragnor-rs/angreal/internal/llm/openai"
 	"github.com/ragnor-rs/angreal/internal/terangreal"
 )
 
@@ -457,28 +461,198 @@ func TestReplyCutAtTheTokenLimitRunsNoToolAndSaysSo(t *testing.T) {
 	}
 }
 
-// typed is a stand-in tool whose schema asks for an integer.
-type typed struct{ got int }
-
-func (*typed) Spec() llm.ToolSpec {
-	return llm.ToolSpec{Name: "typed", Parameters: json.RawMessage(`{"type":"object","properties":{"n":{"type":"integer"}}}`)}
+// kinds is a stand-in tool with one parameter of each type a schema can
+// declare for a scalar. A value left as a string where a number or boolean is
+// declared fails its decoding, as it would a real tool's.
+type kinds struct {
+	runs    int
+	got     kindsArgs
+	raw     json.RawMessage // the arguments exactly as the tool received them
+	preview json.RawMessage
 }
-func (*typed) DefaultPermission() terangreal.Permission { return terangreal.Auto }
-func (t *typed) Run(_ context.Context, args json.RawMessage) (string, error) {
-	var a struct {
-		N int `json:"n"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil {
+
+type kindsArgs struct {
+	Count   int     `json:"count"`
+	Ratio   float64 `json:"ratio"`
+	Verbose bool    `json:"verbose"`
+	Label   string  `json:"label"`
+}
+
+func (*kinds) Spec() llm.ToolSpec {
+	return llm.ToolSpec{Name: "kinds", Parameters: json.RawMessage(`{"type":"object","properties":{
+		"count":{"type":"integer"},"ratio":{"type":"number"},
+		"verbose":{"type":"boolean"},"label":{"type":"string"}}}`)}
+}
+func (*kinds) DefaultPermission() terangreal.Permission { return terangreal.Confirm }
+func (k *kinds) Preview(_ context.Context, args json.RawMessage) (string, error) {
+	k.preview = args
+	return "preview", nil
+}
+
+func (k *kinds) Run(_ context.Context, args json.RawMessage) (string, error) {
+	k.runs++
+	k.raw = args
+	if err := json.Unmarshal(args, &k.got); err != nil {
 		return "", err
 	}
-	t.got = a.N
-	return "ok", nil
+	return "ran", nil
 }
 
-func TestStringValuesAreCoercedToTheSchemaType(t *testing.T) {
-	f := newFixture(t, toolsReply(call("typed", `{"n":"42"}`)), llm.Message{Content: "done"})
-	tool := &typed{}
-	reg, err := terangreal.Build([]terangreal.Tool{tool}, []string{"typed"}, nil)
+// recorder confirms every call and keeps the arguments it was shown.
+type recorder struct{ shown json.RawMessage }
+
+func (r *recorder) Confirm(_ context.Context, _ string, args json.RawMessage, _ string) (bool, error) {
+	r.shown = args
+	return true, nil
+}
+
+// modelServer stands in for mlx_lm.server: its first reply calls the kinds
+// tool with the given arguments object, its second answers, and it keeps
+// every request it was sent.
+func modelServer(t *testing.T, arguments string) (*httptest.Server, *[]map[string]any) {
+	t.Helper()
+	argJSON, _ := json.Marshal(arguments) // the API carries arguments as a JSON string
+	replies := []string{
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"kinds","arguments":` + string(argJSON) + `}}]}}]}`,
+		`{"choices":[{"delta":{"content":"done"}}]}`,
+	}
+	var requests []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		requests = append(requests, req)
+		if len(replies) == 0 {
+			http.Error(w, "script exhausted", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: "+replies[0]+"\n\ndata: [DONE]\n\n")
+		replies = replies[1:]
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &requests
+}
+
+type kindsRun struct {
+	tool     *kinds
+	confirm  *recorder
+	logs     []audit.Entry
+	requests []map[string]any
+}
+
+// runKinds runs one turn against modelServer through the real
+// OpenAI-compatible client.
+func runKinds(t *testing.T, arguments string) kindsRun {
+	t.Helper()
+	srv, requests := modelServer(t, arguments)
+	f := newFixture(t)
+	r := kindsRun{tool: &kinds{}, confirm: &recorder{}}
+	reg, err := terangreal.Build([]terangreal.Tool{r.tool}, []string{"kinds"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.agent.Backend = openai.New(srv.URL+"/v1", openai.Sampling{MaxTokens: 8192})
+	f.agent.Tools = reg
+	f.agent.Confirm = r.confirm
+	if _, err := f.agent.Turn(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	r.logs, r.requests = f.logged(t), *requests
+	return r
+}
+
+// toolResultSent returns the tool result the server was sent back.
+func (r kindsRun) toolResultSent(t *testing.T) string {
+	t.Helper()
+	if len(r.requests) != 2 {
+		t.Fatalf("server got %d requests, want 2", len(r.requests))
+	}
+	msgs, _ := r.requests[1]["messages"].([]any)
+	for _, m := range msgs {
+		if mm, _ := m.(map[string]any); mm["role"] == "tool" {
+			content, _ := mm["content"].(string)
+			return content
+		}
+	}
+	t.Fatal("no tool result was sent back")
+	return ""
+}
+
+func TestArgumentsSentAsStringsReachEveryoneAsTheDeclaredType(t *testing.T) {
+	r := runKinds(t, `{"count":"42","ratio":"0.5","verbose":"TRUE","label":"007"}`)
+	want := kindsArgs{Count: 42, Ratio: 0.5, Verbose: true, Label: "007"}
+	if r.tool.runs != 1 || r.tool.got != want {
+		t.Errorf("tool ran %d times with %+v, want once with %+v", r.tool.runs, r.tool.got, want)
+	}
+	converted := `{"count":42,"label":"007","ratio":0.5,"verbose":true}`
+	if string(r.confirm.shown) != converted || string(r.tool.preview) != converted {
+		t.Errorf("confirm shown %s, preview got %s; want both %s", r.confirm.shown, r.tool.preview, converted)
+	}
+	if len(r.logs) != 1 || string(r.logs[0].Args) != converted || r.logs[0].Decision != "confirmed" {
+		t.Errorf("log = %+v, want the converted arguments, confirmed", r.logs)
+	}
+	if got := r.toolResultSent(t); got != "ran" {
+		t.Errorf("tool result sent back = %q", got)
+	}
+}
+
+func TestAnUndeclaredArgumentIsPassedAsItArrived(t *testing.T) {
+	r := runKinds(t, `{"count":"3","note":"5"}`)
+	want := `{"count":3,"note":"5"}`
+	if r.tool.runs != 1 || string(r.tool.raw) != want || string(r.confirm.shown) != want {
+		t.Errorf("tool got %s, confirm shown %s; want %s, the undeclared note kept as a string", r.tool.raw, r.confirm.shown, want)
+	}
+	if len(r.logs) != 1 || string(r.logs[0].Args) != want {
+		t.Errorf("log = %+v, want arguments %s", r.logs, want)
+	}
+}
+
+func TestArgumentsAlreadyTypedArePassedUnchanged(t *testing.T) {
+	args := `{"count":7,"ratio":2.5,"verbose":false,"label":"true"}`
+	r := runKinds(t, args)
+	want := kindsArgs{Count: 7, Ratio: 2.5, Label: "true"}
+	if r.tool.runs != 1 || r.tool.got != want || string(r.confirm.shown) != args {
+		t.Errorf("tool ran %d times with %+v, confirm shown %s; want %+v from %s unchanged",
+			r.tool.runs, r.tool.got, r.confirm.shown, want, args)
+	}
+}
+
+func TestAValueThatCannotBeConvertedIsRefusedAndNamed(t *testing.T) {
+	for _, c := range []struct{ arg, typ, value string }{
+		{"count", "integer", "4.5"},
+		{"count", "integer", "abc"},
+		{"ratio", "number", "NaN"},
+		{"ratio", "number", "Inf"},
+		{"verbose", "boolean", "1"},
+		{"verbose", "boolean", "yes"},
+	} {
+		t.Run(c.arg+"="+c.value, func(t *testing.T) {
+			args := map[string]string{"count": "1", "ratio": "1", "verbose": "true", "label": "x"}
+			args[c.arg] = c.value
+			raw, _ := json.Marshal(args)
+			r := runKinds(t, string(raw))
+			if r.tool.runs != 0 || r.confirm.shown != nil {
+				t.Errorf("tool ran %d times, confirm shown %s; want neither", r.tool.runs, r.confirm.shown)
+			}
+			result := r.toolResultSent(t)
+			for _, part := range []string{strconv.Quote(c.arg), c.typ, strconv.Quote(c.value)} {
+				if !strings.HasPrefix(result, "error: ") || !strings.Contains(result, part) {
+					t.Errorf("model got %q, want an error naming %s", result, part)
+				}
+			}
+			if len(r.logs) != 1 || r.logs[0].Decision != "refused" || r.logs[0].Error == "" {
+				t.Errorf("log = %+v, want the call recorded as refused", r.logs)
+			}
+		})
+	}
+}
+
+func TestADeniedToolIsDeniedBeforeItsArgumentsAreRead(t *testing.T) {
+	f := newFixture(t, toolsReply(call("kinds", `{"count":"4.5"}`)), llm.Message{Content: "ok"})
+	tool := &kinds{}
+	reg, err := terangreal.Build([]terangreal.Tool{tool}, []string{"kinds"}, map[string]string{"kinds": "deny"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +660,7 @@ func TestStringValuesAreCoercedToTheSchemaType(t *testing.T) {
 	if _, err := f.agent.Turn(t.Context(), "go"); err != nil {
 		t.Fatal(err)
 	}
-	if tool.got != 42 || f.toolResults()[0] != "ok" {
-		t.Errorf("tool got n = %d, result %q; want the string \"42\" run as 42", tool.got, f.toolResults()[0])
+	if logs := f.logged(t); tool.runs != 0 || len(logs) != 1 || logs[0].Decision != "denied" {
+		t.Errorf("tool ran %d times, log = %+v; want it denied, not refused", tool.runs, logs)
 	}
 }
