@@ -77,6 +77,7 @@ func run(stdin io.Reader, stdout io.Writer) error {
 			MaxReadBytes: settings.Limits.MaxReadBytes, MaxWriteBytes: settings.Limits.MaxWriteBytes,
 			MaxOutputBytes: settings.Limits.MaxToolOutputBytes,
 			SearXNGURL:     settings.WebSearch.URL,
+			MaxFetchBytes:  settings.Limits.MaxFetchBytes,
 		}),
 		settings.Tools.Enabled, settings.Tools.Permissions)
 	if err != nil {

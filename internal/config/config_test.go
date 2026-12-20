@@ -62,6 +62,21 @@ func TestNoFileMeansBuiltInDefaults(t *testing.T) {
 	if s.Limits.TokenBudget != 32768 {
 		t.Errorf("default token budget = %d, want 32768", s.Limits.TokenBudget)
 	}
+	if s.Limits.MaxFetchBytes != 2<<20 {
+		t.Errorf("default fetch cap = %d, want 2 MiB", s.Limits.MaxFetchBytes)
+	}
+}
+
+func TestFetchCapIsASetting(t *testing.T) {
+	env, path := testEnv(t)
+	writeSettings(t, path, "[limits]\nmax_fetch_bytes = 65536")
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Limits.MaxFetchBytes != 65536 {
+		t.Errorf("fetch cap = %d, want the 65536 the file states", s.Limits.MaxFetchBytes)
+	}
 }
 
 func TestTokenBudgetIsASetting(t *testing.T) {
@@ -135,6 +150,7 @@ func TestInvalidSettingsAreRefusedNamingTheEntry(t *testing.T) {
 		"zero steps":                  {"[limits]\nmax_steps = 0", "limits.max_steps"},
 		"negative read cap":           {"[limits]\nmax_read_bytes = -1", "limits.max_read_bytes"},
 		"zero write cap":              {"[limits]\nmax_write_bytes = 0", "limits.max_write_bytes"},
+		"zero fetch cap":              {"[limits]\nmax_fetch_bytes = 0", "limits.max_fetch_bytes"},
 		"output cap too low":          {"[limits]\nmax_tool_output_bytes = 10", "limits.max_tool_output_bytes"},
 		"~user home":                  {"[paths]\nreadable = [\"~bob/x\"]", "paths.readable"},
 		"other user's home":           {"[paths]\nreadable = [\"/home/bob\"]", "paths.readable"},

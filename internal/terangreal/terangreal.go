@@ -70,6 +70,8 @@ type Env struct {
 	MaxWriteBytes int64
 	// SearXNGURL is the SearXNG instance web_search queries.
 	SearXNGURL string
+	// MaxFetchBytes caps how much of a fetched response body is read.
+	MaxFetchBytes int64
 }
 
 // Builtins returns every ter'angreal angreal ships, wired to env.
@@ -81,6 +83,7 @@ func Builtins(env Env) []Tool {
 		&SearchFiles{Roots: env.Readable, MaxOutputBytes: env.MaxOutputBytes},
 		&JQ{Roots: env.Readable, MaxReadBytes: env.MaxReadBytes, MaxOutputBytes: env.MaxOutputBytes},
 		&WebSearch{URL: env.SearXNGURL, MaxOutputBytes: env.MaxOutputBytes},
+		&FetchURL{MaxBytes: env.MaxFetchBytes},
 	}
 }
 
