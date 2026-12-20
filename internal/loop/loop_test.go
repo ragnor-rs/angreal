@@ -462,11 +462,12 @@ func TestReplyCutAtTheTokenLimitRunsNoToolAndSaysSo(t *testing.T) {
 }
 
 // kinds is a stand-in tool with one parameter of each type a schema can
-// declare for a scalar. It decodes strictly, as the real tools do, so a value
-// left as a string where a number is declared fails the call.
+// declare for a scalar. A value left as a string where a number or boolean is
+// declared fails its decoding, as it would a real tool's.
 type kinds struct {
 	runs    int
 	got     kindsArgs
+	raw     json.RawMessage // the arguments exactly as the tool received them
 	preview json.RawMessage
 }
 
@@ -490,9 +491,8 @@ func (k *kinds) Preview(_ context.Context, args json.RawMessage) (string, error)
 
 func (k *kinds) Run(_ context.Context, args json.RawMessage) (string, error) {
 	k.runs++
-	dec := json.NewDecoder(strings.NewReader(string(args)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&k.got); err != nil {
+	k.raw = args
+	if err := json.Unmarshal(args, &k.got); err != nil {
 		return "", err
 	}
 	return "ran", nil
@@ -598,6 +598,17 @@ func TestArgumentsSentAsStringsReachEveryoneAsTheDeclaredType(t *testing.T) {
 	}
 }
 
+func TestAnUndeclaredArgumentIsPassedAsItArrived(t *testing.T) {
+	r := runKinds(t, `{"count":"3","note":"5"}`)
+	want := `{"count":3,"note":"5"}`
+	if r.tool.runs != 1 || string(r.tool.raw) != want || string(r.confirm.shown) != want {
+		t.Errorf("tool got %s, confirm shown %s; want %s, the undeclared note kept as a string", r.tool.raw, r.confirm.shown, want)
+	}
+	if len(r.logs) != 1 || string(r.logs[0].Args) != want {
+		t.Errorf("log = %+v, want arguments %s", r.logs, want)
+	}
+}
+
 func TestArgumentsAlreadyTypedArePassedUnchanged(t *testing.T) {
 	args := `{"count":7,"ratio":2.5,"verbose":false,"label":"true"}`
 	r := runKinds(t, args)
@@ -611,10 +622,13 @@ func TestArgumentsAlreadyTypedArePassedUnchanged(t *testing.T) {
 func TestAValueThatCannotBeConvertedIsRefusedAndNamed(t *testing.T) {
 	for _, c := range []struct{ arg, typ, value string }{
 		{"count", "integer", "4.5"},
+		{"count", "integer", "abc"},
 		{"ratio", "number", "NaN"},
+		{"ratio", "number", "Inf"},
 		{"verbose", "boolean", "1"},
+		{"verbose", "boolean", "yes"},
 	} {
-		t.Run(c.arg, func(t *testing.T) {
+		t.Run(c.arg+"="+c.value, func(t *testing.T) {
 			args := map[string]string{"count": "1", "ratio": "1", "verbose": "true", "label": "x"}
 			args[c.arg] = c.value
 			raw, _ := json.Marshal(args)

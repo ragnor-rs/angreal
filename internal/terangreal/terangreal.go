@@ -137,14 +137,16 @@ func (r *Registry) Specs() []llm.ToolSpec {
 // strings or not declared at all, and arguments that are not a JSON object
 // are returned unchanged, for the tool's own decoding to accept or refuse.
 func CoerceArgs(schema, args json.RawMessage) (json.RawMessage, error) {
+	// A property's type is kept raw: a union such as ["integer","null"] is
+	// not one declared type, so that property alone is left as it arrived.
 	var s struct {
 		Properties map[string]struct {
-			Type string `json:"type"`
+			Type json.RawMessage `json:"type"`
 		} `json:"properties"`
 	}
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(schema, &s) != nil || json.Unmarshal(args, &obj) != nil {
-		return args, nil
+		return args, nil //nolint:nilerr // not an object, or no readable schema: passed on unchanged for the tool's own decoding to refuse
 	}
 	names := make([]string, 0, len(obj))
 	for name := range obj {
@@ -157,7 +159,8 @@ func CoerceArgs(schema, args json.RawMessage) (json.RawMessage, error) {
 		if json.Unmarshal(obj[name], &str) != nil {
 			continue // not a string: nothing to convert
 		}
-		typ := s.Properties[name].Type
+		var typ string
+		_ = json.Unmarshal(s.Properties[name].Type, &typ) // absent or a union: typ stays empty
 		trimmed := strings.TrimSpace(str)
 		var enc json.RawMessage
 		switch typ {
@@ -196,11 +199,16 @@ func CoerceArgs(schema, args json.RawMessage) (json.RawMessage, error) {
 	if !changed {
 		return args, nil
 	}
-	out, err := json.Marshal(obj)
-	if err != nil {
+	// Re-encoded without HTML escaping, so a string that was not converted
+	// keeps the bytes it arrived with: json.Marshal would turn < into \u003c
+	// in what the confirm prompt and the audit log show.
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(obj); err != nil {
 		return nil, fmt.Errorf("invalid arguments: %w", err)
 	}
-	return out, nil
+	return bytes.TrimSuffix(out.Bytes(), []byte("\n")), nil
 }
 
 // jsonNumber reads s as a JSON number literal and nothing else: the JSON
@@ -217,15 +225,16 @@ func jsonNumber(s string) (json.Number, bool) {
 	return n, true
 }
 
+// conversionError names the argument, the declared type and the value. The
+// wording says what is accepted, so a whole number refused for its form or
+// size is not told it is not an integer.
 func conversionError(name, typ, value string) error {
-	return fmt.Errorf("invalid arguments: %q must be %s %s, got %q", name, article(typ), typ, value)
-}
-
-func article(typ string) string {
-	if typ == "integer" {
-		return "an"
-	}
-	return "a"
+	want := map[string]string{
+		"integer": "an integer written in digits, with no fraction or exponent, that fits in 64 bits",
+		"number":  "a finite number in JSON notation",
+		"boolean": "a boolean, true or false",
+	}[typ]
+	return fmt.Errorf("invalid arguments: %q is declared %s and must be %s, got %q", name, typ, want, value)
 }
 
 // decodeArgs strictly decodes a model's arguments into v: unknown fields and

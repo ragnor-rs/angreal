@@ -246,6 +246,22 @@ func TestCoerceArgsLeavesEverythingElseAsItArrived(t *testing.T) {
 	}
 }
 
+func TestCoerceArgsConvertsTheOtherPropertiesWhereOneHasATypeUnion(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{
+		"n":{"type":"integer"},"maybe":{"type":["integer","null"]}}}`)
+	got, err := CoerceArgs(schema, json.RawMessage(`{"n":"3","maybe":"4"}`))
+	if want := `{"maybe":"4","n":3}`; err != nil || string(got) != want {
+		t.Errorf("CoerceArgs = %s, %v; want %s: a union type is left as it arrived, the rest still converted", got, err, want)
+	}
+}
+
+func TestCoerceArgsKeepsTheBytesOfStringsItDoesNotConvert(t *testing.T) {
+	got, err := CoerceArgs(coerceSchema, json.RawMessage(`{"n":"1","s":"a<b && c>d"}`))
+	if want := `{"n":1,"s":"a<b && c>d"}`; err != nil || string(got) != want {
+		t.Errorf("CoerceArgs = %s, %v; want %s, with the string's bytes as they arrived", got, err, want)
+	}
+}
+
 func TestCoerceArgsRefusesAValueThatIsNotOfTheDeclaredType(t *testing.T) {
 	for _, c := range []struct{ name, typ, value string }{
 		{"n", "integer", "3.5"},
