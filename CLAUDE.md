@@ -29,7 +29,7 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 - **Loop:** send conversation and tool schemas to the model, execute requested tool calls (after permission checks), return results, repeat until a final answer or the step limit.
 - **Backend:** an OpenAI-compatible `/v1/chat/completions` client with tool calling. The primary target is `mlx_lm.server` (see "Model backend" below). It sits behind a small interface: base URL, model, and sampling params come from the settings, so Ollama (`/v1` endpoint) or other servers work without code changes.
 - **Ter'angreal:** each tool is self-contained: name, description, JSON schema, implementation, and default permission level.
-- **Settings:** one TOML file (`angreal/settings.toml` in the XDG config home) selecting backend, model, sampling, reasoning effort and display, the minimum macOS GPU memory cap to warn below, system prompt, enabled tools, allowed paths, and limits. Absent file → built-in defaults (local mlx_lm.server, read-only tools over the startup directory). Decoded strictly: unknown keys are an error.
+- **Settings:** one TOML file (`angreal/settings.toml` in the XDG config home) selecting backend, model, sampling, reasoning effort and display, the minimum macOS GPU memory cap to warn below, system prompt, enabled tools, allowed paths, and limits (including the conversation token budget). Absent file → built-in defaults (local mlx_lm.server, read-only tools over the startup directory). Decoded strictly: unknown keys are an error.
 
 ## Initial ter'angreal
 
@@ -75,7 +75,7 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 - **Memory constraints (48 GB Mac):**
   - The macOS GPU cap must be raised once per boot: `sudo sysctl iogpu.wired_limit_mb=42000`. With `backend.min_gpu_wired_limit_mb = 42000` in the settings, angreal reads the cap at startup and prints that command if it is lower, rather than letting Metal fail with `Insufficient Memory`; the built-in defaults set no minimum, so nothing is checked without it.
   - Only one model instance fits in memory. The server cannot run alongside `mlx_lm.chat`.
-- **Context:** the model allows 1M tokens, but the practical budget here is 32K–64K. PR #2140 has a known cache leak that can crash Metal at around 15K generated tokens. angreal should track token usage per conversation and warn, or summarize older turns, past a configurable limit.
+- **Context:** the model allows 1M tokens, but the practical budget here is 32K–64K. PR #2140 has a known cache leak that can crash Metal at around 15K generated tokens. angreal takes each conversation's size from the token usage the server reports (`stream_options.include_usage`, which the pinned `mlx_lm.server` honours), or estimates it from the text, and warns after every reply past `limits.token_budget` (default 32768). It never drops history; summarising older turns is separate work.
 - **Facts:** the model can invent citations (observed: fabricated study authors). Settings meant for factual discussion should encourage `web_search` for verification.
 
 ## Environment
