@@ -73,6 +73,7 @@ type Limits struct {
 	MaxToolCallsPerTurn int   `toml:"max_tool_calls_per_turn"`
 	MaxToolOutputBytes  int   `toml:"max_tool_output_bytes"`
 	MaxReadBytes        int64 `toml:"max_read_bytes"`
+	MaxWriteBytes       int64 `toml:"max_write_bytes"`
 	// MaxFetchBytes caps how much of a fetched page fetch_url reads.
 	MaxFetchBytes int64 `toml:"max_fetch_bytes"`
 	// TokenBudget is the conversation size, in tokens, past which the
@@ -115,6 +116,7 @@ func Defaults() Settings {
 			MaxToolCallsPerTurn: 8,
 			MaxToolOutputBytes:  32 << 10,
 			MaxReadBytes:        256 << 10,
+			MaxWriteBytes:       256 << 10,
 			MaxFetchBytes:       2 << 20,
 			TokenBudget:         32768,
 		},
@@ -351,6 +353,7 @@ func (s *Settings) validate() error {
 		"limits.max_tool_calls_per_turn": int64(l.MaxToolCallsPerTurn),
 		"limits.max_tool_output_bytes":   int64(l.MaxToolOutputBytes),
 		"limits.max_read_bytes":          l.MaxReadBytes,
+		"limits.max_write_bytes":         l.MaxWriteBytes,
 		"limits.max_fetch_bytes":         l.MaxFetchBytes,
 		"limits.token_budget":            int64(l.TokenBudget),
 	} {

@@ -52,6 +52,9 @@ func TestNoFileMeansBuiltInDefaults(t *testing.T) {
 	if len(s.Paths.Writable) != 0 {
 		t.Errorf("default writable = %v, want none", s.Paths.Writable)
 	}
+	if s.Limits.MaxWriteBytes != 256<<10 {
+		t.Errorf("default write cap = %d, want 262144", s.Limits.MaxWriteBytes)
+	}
 	if s.LogFile != "/home/u/.local/state/angreal/audit.jsonl" {
 		t.Errorf("log file = %q", s.LogFile)
 	}
@@ -145,6 +148,7 @@ func TestInvalidSettingsAreRefusedNamingTheEntry(t *testing.T) {
 		"bad url":             {"[backend]\nurl = \"localhost:11434\"", "backend.url"},
 		"zero steps":          {"[limits]\nmax_steps = 0", "limits.max_steps"},
 		"negative read cap":   {"[limits]\nmax_read_bytes = -1", "limits.max_read_bytes"},
+		"zero write cap":      {"[limits]\nmax_write_bytes = 0", "limits.max_write_bytes"},
 		"zero fetch cap":      {"[limits]\nmax_fetch_bytes = 0", "limits.max_fetch_bytes"},
 		"output cap too low":  {"[limits]\nmax_tool_output_bytes = 10", "limits.max_tool_output_bytes"},
 		"~user home":          {"[paths]\nreadable = [\"~bob/x\"]", "paths.readable"},

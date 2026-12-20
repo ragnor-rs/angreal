@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ragnor-rs/angreal/internal/llm"
+	"github.com/ragnor-rs/angreal/internal/terangreal"
 )
 
 func confirmer(input string, out io.Writer) *terminalConfirmer {
@@ -34,16 +35,52 @@ func TestConfirmerAllowsOnlyAnExplicitYes(t *testing.T) {
 }
 
 func TestConfirmPromptShowsEscapesVisibly(t *testing.T) {
-	var out strings.Builder
 	args := json.RawMessage("{\"path\":\"a\x1b[2K\rsafe.txt\"}")
-	if _, err := confirmer("n\n", &out).Confirm(t.Context(), "write\x1b[1Afile", args, "preview\x1b[1A"); err != nil {
+	for preview, want := range map[string]string{
+		"":                  `\x1b[2K\x0dsafe.txt`, // no preview: the arguments are shown
+		"preview\x1b[1A":    `preview\x1b[1A`,      // a preview is shown in their place
+		"+line\r-forged\n+": `+line\x0d-forged`,
+	} {
+		var out strings.Builder
+		if _, err := confirmer("n\n", &out).Confirm(t.Context(), "write\x1b[1Afile", args, preview); err != nil {
+			t.Fatal(err)
+		}
+		if strings.ContainsRune(out.String(), 0x1b) || strings.ContainsRune(out.String(), '\r') {
+			t.Fatalf("raw control characters reached the terminal: %q", out.String())
+		}
+		if !strings.Contains(out.String(), want) || !strings.Contains(out.String(), `write\x1b[1Afile`) {
+			t.Errorf("preview %q: escapes not shown: %q", preview, out.String())
+		}
+	}
+}
+
+// The diff write_file shows reaches the terminal with every control character
+// in the content escaped, so the content cannot rewrite the lines approved.
+func TestWriteDiffReachesThePromptEscaped(t *testing.T) {
+	dir := t.TempDir()
+	roots, err := terangreal.OpenRoots([]string{dir})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.ContainsRune(out.String(), 0x1b) || strings.ContainsRune(out.String(), '\r') {
-		t.Fatalf("raw control characters reached the terminal: %q", out.String())
+	t.Cleanup(func() { _ = roots.Close() })
+	tool := &terangreal.WriteFile{Roots: roots, MaxBytes: 1 << 16}
+	args := json.RawMessage(`{"path":"a.txt","content":"ok\r\u001b[2K\u001b[1A+harmless\n\u009b2J\u202eevil"}`)
+	preview, err := tool.Preview(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), `\x1b[2K\x0dsafe.txt`) || !strings.Contains(out.String(), `preview\x1b[1A`) {
-		t.Errorf("escapes not shown: %q", out.String())
+	var out strings.Builder
+	if _, err := confirmer("n\n", &out).Confirm(t.Context(), "write_file", args, preview); err != nil {
+		t.Fatal(err)
+	}
+	shown := out.String()
+	if strings.ContainsAny(shown, "\r\x1b\u009b\u202e") {
+		t.Fatalf("raw control characters reached the terminal: %q", shown)
+	}
+	for _, want := range []string{`+ok\x0d\x1b[2K\x1b[1A+harmless`, `+\x9b2J` + "\\u202e" + `evil`} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("missing %q in:\n%s", want, shown)
+		}
 	}
 }
 
