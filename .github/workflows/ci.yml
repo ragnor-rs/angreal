@@ -40,6 +40,8 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = macOS ]; then brew install ripgrep; else sudo apt-get update && sudo apt-get install -y ripgrep; fi
           rg --version
+      - name: jq is installed (the jq tool's tests need it)
+        run: jq --version
       - name: Module files are tidy
         run: go mod tidy -diff
       - name: Vet
