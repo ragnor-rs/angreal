@@ -187,9 +187,21 @@ func banner(w io.Writer, s *config.Settings, from string) {
 	default:
 		search = "through " + s.WebSearch.URL
 	}
-	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nreadable: %s\nwritable: %s\nweb search: %s\naudit log: %s\nreasoning: %s, %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
-		model, s.Backend.URL, source, listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), search, s.LogFile,
+	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nsystem prompt: %s\nreadable: %s\nwritable: %s\nweb search: %s\naudit log: %s\nreasoning: %s, %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
+		model, s.Backend.URL, source, promptSource(s), listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), search, s.LogFile,
 		effort, s.Display.Reasoning, s.Limits.TokenBudget)
+}
+
+// promptSource says where the system prompt in force came from.
+func promptSource(s *config.Settings) string {
+	switch {
+	case s.SystemPromptFile != "":
+		return s.SystemPromptFile
+	case s.SystemPrompt == config.DefaultSystemPrompt:
+		return "built-in default"
+	default:
+		return "inline, in the settings file"
+	}
 }
 
 // budgetWarning is the line printed after a reply that leaves the

@@ -5,14 +5,18 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
+	"unicode/utf8"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -21,15 +25,19 @@ import (
 type Settings struct {
 	// Model is sent with every request; empty lets the server use the model
 	// it has loaded.
-	Model        string    `toml:"model"`
-	SystemPrompt string    `toml:"system_prompt"`
-	LogFile      string    `toml:"log_file"`
-	Backend      Backend   `toml:"backend"`
-	Paths        Paths     `toml:"paths"`
-	Limits       Limits    `toml:"limits"`
-	Tools        Tools     `toml:"tools"`
-	Display      Display   `toml:"display"`
-	WebSearch    WebSearch `toml:"web_search"`
+	Model        string `toml:"model"`
+	SystemPrompt string `toml:"system_prompt"`
+	// SystemPromptFile names a file whose text is the system prompt, read once
+	// at load instead of an inline SystemPrompt. After loading it is the
+	// resolved path, and SystemPrompt holds the file's text.
+	SystemPromptFile string    `toml:"system_prompt_file"`
+	LogFile          string    `toml:"log_file"`
+	Backend          Backend   `toml:"backend"`
+	Paths            Paths     `toml:"paths"`
+	Limits           Limits    `toml:"limits"`
+	Tools            Tools     `toml:"tools"`
+	Display          Display   `toml:"display"`
+	WebSearch        WebSearch `toml:"web_search"`
 }
 
 // WebSearch says where web_search sends its queries.
@@ -98,6 +106,10 @@ type Tools struct {
 // MinToolOutputBytes is the smallest tool output cap the settings accept: room
 // for some output and the notice saying it was cut.
 const MinToolOutputBytes = 256
+
+// MaxSystemPromptBytes is the largest system prompt file accepted. A larger
+// one is refused rather than cut, so part of a prompt is never dropped.
+const MaxSystemPromptBytes = 64 << 10
 
 // DefaultSystemPrompt is used when the settings state none.
 const DefaultSystemPrompt = `You are a helpful assistant running locally. You can read, list and search files, ` +
@@ -189,19 +201,33 @@ func Load(env Env) (*Settings, string, error) {
 
 // LoadFile reads and validates the settings file at path.
 func LoadFile(path string, env Env) (*Settings, error) {
-	f, err := os.Open(path) //nolint:gosec // the settings path is angreal's own, not model input
+	data, err := os.ReadFile(path) //nolint:gosec // the settings path is angreal's own, not model input
 	if err != nil {
 		return nil, fmt.Errorf("settings: %w", err)
 	}
-	defer func() { _ = f.Close() }()
 
 	// Keys the file leaves out keep their defaults; a list the file states
 	// replaces the default list rather than adding to it.
 	s := Defaults()
-	dec := toml.NewDecoder(f)
+	dec := toml.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&s); err != nil {
 		return nil, fmt.Errorf("settings %s: %w", path, describe(err))
+	}
+	// The default prompt is already in SystemPrompt, so whether the file
+	// states it is read from a second decode where an absent key stays nil.
+	var stated struct {
+		SystemPrompt     *string `toml:"system_prompt"`
+		SystemPromptFile *string `toml:"system_prompt_file"`
+	}
+	if err := toml.Unmarshal(data, &stated); err != nil {
+		return nil, fmt.Errorf("settings %s: %w", path, describe(err))
+	}
+	if stated.SystemPrompt != nil && stated.SystemPromptFile != nil {
+		return nil, fmt.Errorf("settings %s: system_prompt and system_prompt_file are both set; state only one", path)
+	}
+	if stated.SystemPromptFile != nil && *stated.SystemPromptFile == "" {
+		return nil, fmt.Errorf("settings %s: system_prompt_file is empty; name a file, or leave the key out", path)
 	}
 	if err := s.finish(env); err != nil {
 		return nil, fmt.Errorf("settings %s: %w", path, err)
@@ -235,7 +261,57 @@ func (s *Settings) finish(env Env) error {
 	if err := s.resolvePaths(env); err != nil {
 		return err
 	}
+	if s.SystemPromptFile != "" {
+		prompt, err := readPromptFile(s.SystemPromptFile)
+		if err != nil {
+			return fmt.Errorf("system_prompt_file %s: %w", s.SystemPromptFile, err)
+		}
+		s.SystemPrompt = prompt
+	}
 	return s.validate()
+}
+
+// readPromptFile reads a system prompt file: a regular file of UTF-8 text, not
+// empty and at most MaxSystemPromptBytes. It is opened non-blocking so a named
+// pipe or device at the path cannot hang start, and refused unless the opened
+// file is regular.
+func readPromptFile(path string) (string, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // the path is the person's own setting, not model input
+	if err != nil {
+		return "", unwrapPath(err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return "", unwrapPath(err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("not a regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxSystemPromptBytes+1))
+	if err != nil {
+		return "", unwrapPath(err)
+	}
+	switch {
+	case len(data) > MaxSystemPromptBytes:
+		return "", fmt.Errorf("larger than the %d-byte limit for a system prompt", MaxSystemPromptBytes)
+	case !utf8.Valid(data):
+		return "", errors.New("not valid UTF-8 text")
+	case strings.TrimSpace(string(data)) == "":
+		return "", errors.New("empty")
+	}
+	return string(data), nil
+}
+
+// unwrapPath keeps only the reason of an *fs.PathError, whose path the caller
+// already names. The result does not wrap the original: Load reads a wrapped
+// fs.ErrNotExist as "no settings file" and would start on the defaults.
+func unwrapPath(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
+	return errors.New(err.Error())
 }
 
 func (s *Settings) resolvePaths(env Env) error {
@@ -248,6 +324,11 @@ func (s *Settings) resolvePaths(env Env) error {
 	for i, dir := range s.Paths.Writable {
 		if s.Paths.Writable[i], err = resolveRoot(dir, env); err != nil {
 			return fmt.Errorf("paths.writable: %w", err)
+		}
+	}
+	if s.SystemPromptFile != "" {
+		if s.SystemPromptFile, err = resolve(s.SystemPromptFile, env); err != nil {
+			return fmt.Errorf("system_prompt_file: %w", err)
 		}
 	}
 	if s.LogFile == "" {
