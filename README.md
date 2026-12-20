@@ -6,8 +6,8 @@ In *The Wheel of Time*, an angreal lets a channeler safely draw more of the One 
 could alone. angreal does the same for a local model: it gives it controlled access to tools —
 **ter'angreal** — each of which does one thing, inside the folders and limits you grant.
 
-> Status: early. The core loop and the read-only file tools work; more tools are tracked in the
-> issues.
+> Status: early. The core loop, the read-only file tools and web search work; more tools are
+> tracked in the issues.
 
 ## What it does
 
@@ -23,8 +23,8 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   from what is sent back. A reply the server cut off at
   `max_tokens` is reported as cut off, and any tool call in it is not run.
 - Lets the model call tools. Today: `read_file`, `list_dir`, `search_files`, `jq`,
-  `write_file` (see [Letting the model write files](#letting-the-model-write-files)) and
-  `fetch_url` (off unless you enable it; see below).
+  `write_file` (see [Letting the model write files](#letting-the-model-write-files)),
+  `web_search` (see [Web search](#web-search)) and `fetch_url` (off unless you enable it; see below).
   `search_files` searches file contents or file names with [ripgrep](https://github.com/BurntSushi/ripgrep). It skips hidden
   files, git-ignored files and symbolic links, refuses a path that goes through a symbolic link,
   ignores any ripgrep config file, and stops a search after 10 seconds. `jq` runs a
@@ -37,6 +37,9 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   as strings (as `mlx_lm.server` does) are converted to the integer, number or boolean type the
   tool declares before you are asked, the tool runs and the call is logged; a value that is not
   of that type is refused and the model told which argument was wrong.
+- Searches the web with `web_search`, off by default, through a [SearXNG](https://docs.searxng.org/)
+  instance whose address you set (see [Web search](#web-search)). It contacts that address and
+  nothing else.
 - `fetch_url`, when you enable it, fetches a web page over http or https and gives the model its
   text: HTML is turned into plain text without scripts, styles or markup, the page's character set
   is converted to UTF-8, and anything that is not text (an image, a download) is reported as such.
@@ -66,6 +69,7 @@ could alone. angreal does the same for a local model: it gives it controlled acc
 - [jq](https://jqlang.org) on your `PATH`, for the `jq` tool (`brew install jq`, or your
   system's package). Without it the tool tells the model it is not available; the tests need it
   and fail without it.
+- For `web_search` only: a SearXNG instance that serves JSON results (see [Web search](#web-search)).
 - A running model server with an OpenAI-compatible API and a model that supports tool calling.
   By default angreal talks to `http://127.0.0.1:8080/v1`, where `mlx_lm.server` listens:
 
@@ -144,8 +148,13 @@ token_budget = 32768           # conversation size past which you are warned
 [display]
 reasoning = "dimmed"           # or "hidden": a [thinking…] sign instead of the reasoning
 
+[web_search]
+# The root of the SearXNG instance web_search queries. Required when web_search
+# is in tools.enabled; angreal refuses to start without it.
+# url = "http://127.0.0.1:8888"
+
 [tools]
-enabled = ["read_file", "list_dir", "search_files", "jq"]   # add "fetch_url" to let the model read web pages
+enabled = ["read_file", "list_dir", "search_files", "jq"]   # add "web_search" to search the web, "fetch_url" to read pages
 
 [tools.permissions]
 # Override a tool's default permission: "auto", "confirm" or "deny".
@@ -191,6 +200,28 @@ enabled = ["read_file", "list_dir", "search_files", "jq", "write_file"]
 Every write is in the audit log with its decision: `confirmed`, `declined`, `auto`, or `refused`.
 `refused` means the write failed one of the checks above. Usually you were not asked at all. If you
 were asked, the target changed between the diff and your answer, and nothing was written.
+
+## Web search
+
+`web_search` sends the model's query to the SearXNG instance at `web_search.url`, as
+`<url>/search?q=<query>&format=json`, and returns up to as many results as fit in
+`limits.max_tool_output_bytes`, each as a title, a link and a snippet. When results are left out,
+the model is told how many fit. It runs without asking by default; set
+`tools.permissions.web_search` to `"confirm"` to approve each search, or `"deny"` to keep it from
+the model entirely.
+
+- **Only the address you set is contacted.** No proxy from `HTTP_PROXY` or `HTTPS_PROXY` is used
+  and no redirect is followed, so set the address SearXNG answers at directly.
+  The address may not contain a user name or password: it is shown at start and in the errors
+  the model and the audit log see.
+- **SearXNG must serve JSON.** Its default settings serve HTML only; add `json` to `search.formats`
+  in its `settings.yml`. If you don't, SearXNG answers 403 and the model is told why.
+- **Failures don't end the session.** If the instance can't be reached, takes more than 15 seconds,
+  or answers with an error, the model gets an error saying so and carries on.
+- **Results are data.** They reach the model only as the tool's result, never as your message or
+  the system prompt. Each title and snippet is put on a single line and shortened, so a result
+  cannot pose as another one. Results can still say anything; the system prompt should tell the
+  model to treat them as data, as the default one does for every tool.
 
 ## Long conversations
 
