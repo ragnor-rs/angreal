@@ -73,6 +73,7 @@ type Limits struct {
 	MaxToolCallsPerTurn int   `toml:"max_tool_calls_per_turn"`
 	MaxToolOutputBytes  int   `toml:"max_tool_output_bytes"`
 	MaxReadBytes        int64 `toml:"max_read_bytes"`
+	MaxWriteBytes       int64 `toml:"max_write_bytes"`
 	// TokenBudget is the conversation size, in tokens, past which the
 	// person is warned to start a fresh conversation. Nothing is dropped.
 	TokenBudget int `toml:"token_budget"`
@@ -113,6 +114,7 @@ func Defaults() Settings {
 			MaxToolCallsPerTurn: 8,
 			MaxToolOutputBytes:  32 << 10,
 			MaxReadBytes:        256 << 10,
+			MaxWriteBytes:       256 << 10,
 			TokenBudget:         32768,
 		},
 		Tools:   Tools{Enabled: []string{"read_file", "list_dir", "search_files", "jq"}},
@@ -348,6 +350,7 @@ func (s *Settings) validate() error {
 		"limits.max_tool_calls_per_turn": int64(l.MaxToolCallsPerTurn),
 		"limits.max_tool_output_bytes":   int64(l.MaxToolOutputBytes),
 		"limits.max_read_bytes":          l.MaxReadBytes,
+		"limits.max_write_bytes":         l.MaxWriteBytes,
 		"limits.token_budget":            int64(l.TokenBudget),
 	} {
 		if v <= 0 {
