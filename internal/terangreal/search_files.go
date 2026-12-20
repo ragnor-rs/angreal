@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -43,12 +44,12 @@ func (t *SearchFiles) Spec() llm.ToolSpec {
 		Name: "search_files",
 		Description: "Search inside the readable roots with ripgrep. By default, finds lines containing the " +
 			"pattern as literal text and returns them as path:line:text. With mode \"names\", the pattern " +
-			"is a glob such as *.go matched against file names, and matching paths are returned. Hidden " +
-			"files, git-ignored files and symbolic links are skipped.",
+			"is a glob such as *.go matched against each file's name without its directory, and matching " +
+			"paths are returned. Hidden files, git-ignored files and symbolic links are skipped.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
-    "pattern": {"type": "string", "description": "Text to find in file contents, or with mode \"names\" a glob matched against file names."},
+    "pattern": {"type": "string", "description": "Text to find in file contents, or with mode \"names\" a glob (*, ?, [...]) matched against each file's name without its directory."},
     "path": {"type": "string", "description": "File or directory to search, absolute or relative to the first readable root. Defaults to that root."},
     "mode": {"type": "string", "enum": ["contents", "names"], "description": "What to search: file contents (the default) or file names."},
     "regex": {"type": "boolean", "description": "Treat the pattern as a regular expression (Rust regex syntax) instead of literal text. Contents searches only."},
@@ -86,6 +87,9 @@ func (t *SearchFiles) Run(ctx context.Context, raw json.RawMessage) (string, err
 		if args.Regex {
 			return "", errors.New(`invalid arguments: "regex" applies to contents searches, not to mode "names"`)
 		}
+		if _, err := filepath.Match(args.Pattern, ""); err != nil {
+			return "", fmt.Errorf("invalid arguments: %q is not a valid glob: %w", args.Pattern, err)
+		}
 	default:
 		return "", fmt.Errorf(`invalid arguments: "mode" must be "contents" or "names", got %q`, args.Mode)
 	}
@@ -121,14 +125,13 @@ func (t *SearchFiles) Run(ctx context.Context, raw json.RawMessage) (string, err
 	// --no-config: a config file named by RIPGREP_CONFIG_PATH could add
 	// --follow, or --pre and -z, which run other programs. The pattern is
 	// attached to its flag and the path follows "--", so neither can be read
-	// as an option whatever it starts with.
+	// as an option whatever it starts with. A names search lists files and
+	// matches the glob here rather than through rg's --glob, which would
+	// override the hidden and ignore filters and is not applied to a file
+	// named on the command line.
 	argv := []string{"--no-config", "--no-follow", "--color=never"}
 	if names {
-		glob := "--glob="
-		if args.IgnoreCase {
-			glob = "--iglob="
-		}
-		argv = append(argv, "--files", glob+args.Pattern)
+		argv = append(argv, "--files")
 	} else {
 		argv = append(argv, "--no-heading", "--with-filename", "--line-number",
 			"--max-columns=500", "--max-columns-preview")
@@ -152,20 +155,29 @@ func (t *SearchFiles) Run(ctx context.Context, raw json.RawMessage) (string, err
 	budget := max(t.MaxOutputBytes-len(cutNotice), 0)
 	stdout := &capWriter{max: budget, full: cancel}
 	stderr := &capWriter{max: maxStderrBytes}
-	cmd := exec.CommandContext(runCtx, path, argv...) //nolint:gosec // an argument list with no shell; model input is confined to --regexp=/--glob= values and the path after "--"
+	var out io.Writer = stdout
+	var filter *nameFilter
+	if names {
+		filter = &nameFilter{glob: args.Pattern, fold: args.IgnoreCase, out: stdout}
+		out = filter
+	}
+	cmd := exec.CommandContext(runCtx, path, argv...) //nolint:gosec // an argument list with no shell; model input is confined to the --regexp= value and the path after "--"
 	cmd.Dir = t.Roots.dirs[0].real
-	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.Stdout, cmd.Stderr = out, stderr
 	cmd.WaitDelay = time.Second
 	runErr := cmd.Run()
+	if filter != nil {
+		filter.flush()
+	}
 
-	out := stdout.buf.String()
+	result := stdout.buf.String()
 	if target == "." {
 		// rg names files under "." as "./x"; the file tools read "x" the same.
-		out = strings.ReplaceAll(strings.TrimPrefix(out, "./"), "\n./", "\n")
+		result = strings.ReplaceAll(strings.TrimPrefix(result, "./"), "\n./", "\n")
 	}
 	switch {
 	case stdout.over:
-		return cutToLine(out) + cutNotice, nil
+		return cutToLine(result) + cutNotice, nil
 	case ctx.Err() != nil:
 		return "", ctx.Err()
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
@@ -180,14 +192,14 @@ func (t *SearchFiles) Run(ctx context.Context, raw json.RawMessage) (string, err
 		code = exitErr.ExitCode()
 	}
 	switch {
-	case code == 0:
-		return out, nil
-	case code == 1 && names:
+	case names && (code == 0 || code == 1) && result == "":
 		return "No file names match.", nil
+	case code == 0:
+		return result, nil
 	case code == 1:
 		return "No matches.", nil
-	case out != "":
-		return out + "\n[some files could not be searched: " + firstLine(stderr.buf.String()) + "]", nil
+	case result != "":
+		return result + "\n[some files could not be searched: " + firstLine(stderr.buf.String()) + "]", nil
 	default:
 		return "", fmt.Errorf("ripgrep failed: %s", firstLine(stderr.buf.String()))
 	}
@@ -214,6 +226,47 @@ func (w *capWriter) Write(p []byte) (int, error) {
 	}
 	w.buf.Write(p)
 	return len(p), nil
+}
+
+// nameFilter passes on the lines of rg --files output whose file name matches
+// glob, as they arrive, so the output cap counts matches rather than every
+// file listed.
+type nameFilter struct {
+	glob    string
+	fold    bool
+	out     io.Writer
+	partial []byte
+}
+
+func (f *nameFilter) Write(p []byte) (int, error) {
+	f.partial = append(f.partial, p...)
+	for {
+		i := bytes.IndexByte(f.partial, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		f.line(f.partial[:i+1])
+		f.partial = f.partial[i+1:]
+	}
+}
+
+// flush passes on a last line that had no newline.
+func (f *nameFilter) flush() {
+	if len(f.partial) > 0 {
+		f.line(append(f.partial, '\n'))
+		f.partial = nil
+	}
+}
+
+func (f *nameFilter) line(l []byte) {
+	name := filepath.Base(strings.TrimSuffix(string(l), "\n"))
+	glob := f.glob
+	if f.fold {
+		name, glob = strings.ToLower(name), strings.ToLower(glob)
+	}
+	if ok, _ := filepath.Match(glob, name); ok {
+		_, _ = f.out.Write(l)
+	}
 }
 
 // cutToLine drops a partial last line, so a cut result holds whole lines.

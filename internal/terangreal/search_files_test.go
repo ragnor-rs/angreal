@@ -62,6 +62,44 @@ func TestSearchFilesFindsContentsAndNames(t *testing.T) {
 	}
 }
 
+func TestSearchFilesNamesSkipsHiddenAndIgnoredFiles(t *testing.T) {
+	root, _ := sandbox(t)
+	write(t, filepath.Join(root, ".env"), "TOKEN=x\n")
+	write(t, filepath.Join(root, ".ignore"), "skipped.log\n")
+	write(t, filepath.Join(root, "skipped.log"), "log\n")
+	tool := newSearch(t, root)
+
+	// A glob that names a hidden or ignored file must not bring it back: the
+	// description promises those files are skipped.
+	for _, pattern := range []string{"*", ".env", ".*", "skipped.log", "*.log"} {
+		got, err := search(t, tool, map[string]any{"pattern": pattern, "mode": "names"})
+		if err != nil {
+			t.Errorf("names %q: %v", pattern, err)
+			continue
+		}
+		if strings.Contains(got, ".env") || strings.Contains(got, "skipped.log") || strings.Contains(got, ".ignore") {
+			t.Errorf("names %q = %q; want hidden and ignored files skipped", pattern, got)
+		}
+	}
+	got, err := search(t, tool, map[string]any{"pattern": "TOKEN"})
+	if err != nil || got != "No matches." {
+		t.Errorf("contents search for a hidden file's text = %q, %v; want no matches", got, err)
+	}
+}
+
+func TestSearchFilesNamesAppliesTheGlobToAFilePath(t *testing.T) {
+	root, _ := sandbox(t)
+	tool := newSearch(t, root)
+	got, err := search(t, tool, map[string]any{"pattern": "*.absent", "path": "notes.txt", "mode": "names"})
+	if err != nil || got != "No file names match." {
+		t.Errorf("names *.absent on notes.txt = %q, %v; want no match", got, err)
+	}
+	got, err = search(t, tool, map[string]any{"pattern": "*.txt", "path": "notes.txt", "mode": "names"})
+	if err != nil || got != "notes.txt\n" {
+		t.Errorf("names *.txt on notes.txt = %q, %v; want the file", got, err)
+	}
+}
+
 func TestSearchFilesInASecondRootNamesFilesAbsolutely(t *testing.T) {
 	root, _ := sandbox(t)
 	other := t.TempDir()
@@ -316,6 +354,7 @@ func TestSearchFilesRejectsBadInput(t *testing.T) {
 		"blank pattern":   {"pattern": "  "},
 		"unknown mode":    {"pattern": "x", "mode": "both"},
 		"regex on names":  {"pattern": "x", "mode": "names", "regex": true},
+		"invalid glob":    {"pattern": "[", "mode": "names"},
 		"unknown field":   {"pattern": "x", "follow": true},
 		"missing path":    {"pattern": "x", "path": "nope"},
 		"pattern as list": {"pattern": []string{"x"}},
