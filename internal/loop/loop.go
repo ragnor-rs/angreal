@@ -13,6 +13,7 @@ import (
 	"github.com/ragnor-rs/angreal/internal/audit"
 	"github.com/ragnor-rs/angreal/internal/llm"
 	"github.com/ragnor-rs/angreal/internal/terangreal"
+	"github.com/ragnor-rs/angreal/internal/transcript"
 )
 
 // ErrStepLimit is returned when the model is still calling tools after
@@ -48,7 +49,11 @@ type Agent struct {
 	// Confirm is asked before Confirm-level tools run. Nil declines them all.
 	Confirm Confirmer
 	Log     *audit.Logger
-	Limits  Limits
+	// Transcript records every message as it joins the conversation and
+	// every tool call's decision. Nil records nothing. Its write failures
+	// are its own to report: they do not end a turn.
+	Transcript *transcript.Writer
+	Limits     Limits
 	// OnChunk receives the reply as it streams, reasoning marked apart from
 	// the answer. May be nil.
 	OnChunk func(llm.Chunk)
@@ -82,13 +87,20 @@ func (a *Agent) Size() (Size, bool) {
 func (a *Agent) SetSystemPrompt(prompt string) {
 	a.history, a.size = nil, Size{}
 	if prompt != "" {
-		a.history = append(a.history, llm.Message{Role: llm.RoleSystem, Content: prompt})
+		a.record(llm.Message{Role: llm.RoleSystem, Content: prompt})
 	}
+}
+
+// record adds a message to the conversation and to the transcript, so the
+// transcript holds exactly what the model is sent.
+func (a *Agent) record(m llm.Message) {
+	a.history = append(a.history, m)
+	a.Transcript.Message(m)
 }
 
 // Turn sends one user message and runs the loop until the model answers.
 func (a *Agent) Turn(ctx context.Context, input string) (string, error) {
-	a.history = append(a.history, llm.Message{Role: llm.RoleUser, Content: input})
+	a.record(llm.Message{Role: llm.RoleUser, Content: input})
 	a.turns++
 	calls := 0
 	for range a.Limits.MaxSteps {
@@ -104,10 +116,10 @@ func (a *Agent) Turn(ctx context.Context, input string) (string, error) {
 		a.measure(reply, specs)
 		if reply.Truncated {
 			reply.ToolCalls = nil
-			a.history = append(a.history, reply)
+			a.record(reply)
 			return reply.Content, ErrTruncated
 		}
-		a.history = append(a.history, reply)
+		a.record(reply)
 		if len(reply.ToolCalls) == 0 {
 			return reply.Content, nil
 		}
@@ -123,7 +135,7 @@ func (a *Agent) Turn(ctx context.Context, input string) (string, error) {
 			}
 			// Every result the model sees is held to the cap, errors included:
 			// they can quote model-supplied text of any length.
-			a.history = append(a.history, llm.Message{
+			a.record(llm.Message{
 				Role: llm.RoleTool, ToolName: call.Name, ToolCallID: call.ID,
 				Content: truncate(out, a.Limits.MaxToolOutputBytes),
 			})
@@ -251,6 +263,7 @@ func (a *Agent) logCall(call llm.ToolCall, decision, out string, err error) erro
 		e.Error = err.Error()
 	}
 	logErr := a.Log.Log(e)
+	a.Transcript.ToolCall(call, decision, err)
 	if a.OnTool != nil {
 		a.OnTool(call, decision)
 	}

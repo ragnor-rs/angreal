@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(~/.local/state/angreal/transcripts)",
+      "Read(~/.local/state/angreal/transcripts/**)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Grep|Glob|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I ~/.claude/hooks/angreal-transcript-guard.py || exit 2",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

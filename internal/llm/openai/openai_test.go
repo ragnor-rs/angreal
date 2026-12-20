@@ -187,6 +187,18 @@ func TestUsageIsReadFromWhicheverChunkCarriesIt(t *testing.T) {
 	}
 }
 
+func TestReplyCarriesTheModelTheServerNamed(t *testing.T) {
+	msg, _, _ := chat(t, `{"model":"qwen4","choices":[{"delta":{"content":"hi"}}]}`,
+		`{"model":"qwen4","choices":[{"delta":{},"finish_reason":"stop"}]}`, `[DONE]`)
+	if msg.Model != "qwen4" {
+		t.Errorf("model = %q, want the qwen4 the stream named", msg.Model)
+	}
+	msg, _, _ = chat(t, delta("hi"), `[DONE]`)
+	if msg.Model != "" {
+		t.Errorf("model = %q, want none from a stream that names none", msg.Model)
+	}
+}
+
 func TestReplyWithoutUsageHasNone(t *testing.T) {
 	msg, _, _ := chat(t, delta("hi"), `{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":null}`, `[DONE]`)
 	if msg.Usage != nil {
@@ -292,6 +304,23 @@ func TestCheck(t *testing.T) {
 	srv.Close()
 	if err := New(srv.URL+"/v1", Sampling{}).Check(t.Context()); err == nil || !strings.Contains(err.Error(), "cannot reach") {
 		t.Errorf("server down: err = %v", err)
+	}
+}
+
+func TestCheckKeepsTheModelsTheServerListed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"qwen4-abl","object":"model"},{"id":"other"}]}`)
+	}))
+	defer srv.Close()
+	c := New(srv.URL+"/v1", Sampling{})
+	if c.Models() != nil {
+		t.Errorf("models before Check = %v, want none", c.Models())
+	}
+	if err := c.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.Models(), ","); got != "qwen4-abl,other" {
+		t.Errorf("models = %q, want the server's list in its order", got)
 	}
 }
 

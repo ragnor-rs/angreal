@@ -59,6 +59,9 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   model slows down or its server runs out of memory.
 - Writes every tool call — run, declined, denied, refused, unknown or over a cap — to an audit log, one
   JSON object per line. If the log cannot be written, the session stops rather than run unlogged.
+- Saves every session as a transcript you can read later: the whole conversation, every tool call
+  and the decision taken on it, and every tool result. It is on by default and can be turned off
+  (see [Transcripts](#transcripts)).
 
 ## Requirements
 
@@ -151,6 +154,8 @@ token_budget = 32768           # conversation size past which you are warned
 [display]
 reasoning = "dimmed"           # or "hidden": a [thinking…] sign instead of the reasoning
 
+[transcripts]
+enabled = true                 # false: no transcript is written (the audit log stays on)
 [web_search]
 # The root of the SearXNG instance web_search queries. Required when web_search
 # is in tools.enabled; angreal refuses to start without it.
@@ -276,6 +281,57 @@ one. On another OS, or when the cap cannot be read, angreal says it was not chec
 normally. The check reads the machine angreal runs on, so it only means something when the model
 server runs on the same machine.
 
+## Transcripts
+
+Every session is saved as a transcript, unless the settings say `[transcripts] enabled = false`.
+Each session gets a file of its own in the `transcripts` folder of angreal's state folder:
+`$XDG_STATE_HOME/angreal/transcripts/`, or `~/.local/state/angreal/transcripts/` when
+`XDG_STATE_HOME` is not set (on macOS too). The start banner names the session's file.
+
+A transcript is JSON Lines, one object per line, readable without angreal. The first line
+(`"type": "session"`, `"role": "angreal"`) records when the session started, the model the settings
+name, the models the server listed at start (`server_models`) and the server's address. Then, in order, each `"type": "message"` line holds a message of the
+conversation (system prompt, your messages, the model's replies with any tool calls it asked for
+and the model the server says produced them, and each tool result as the model received it), and
+each `"type": "tool_call"` line holds a tool call's arguments and the decision taken on it (`auto`,
+`confirmed`, `declined`, `denied`, `refused`, `unknown`, `over_limit`). Every line has a `time` and
+says which `role` or `tool` it belongs to. Model reasoning is not recorded: it is never part of the
+conversation the model is sent.
+
+```sh
+jq -r 'select(.type == "message") | "\(.role): \(.content)"' ~/.local/state/angreal/transcripts/<file>.jsonl
+```
+
+Each entry is written as it happens, so a session ended with Ctrl-C, or killed outright, leaves
+everything up to the last completed message. If a transcript cannot be created or written,
+angreal says so and the session goes on unrecorded. angreal never deletes or rewrites a transcript;
+removing old ones is up to you. Turning transcripts off does not turn off the audit log.
+
+**A transcript holds everything the model saw, file contents and web pages included**, so it can
+be as sensitive as anything the session read. Transcripts and their folder are readable only by
+you.
+
+### Keeping transcripts from Claude Code
+
+A conversation with a local model should not reach a hosted one. If you use Claude Code on the same
+machine, [`contrib/claude-code/`](contrib/claude-code/) has what keeps it from reading transcripts
+in any project:
+
+1. Copy `angreal-transcript-guard.py` to `~/.claude/hooks/`.
+2. Merge `settings-snippet.json` into `~/.claude/settings.json`. Its `Read` deny rules cover Claude
+   Code's file tools. Its `PreToolUse` hook refuses Read, Grep, Glob and NotebookEdit calls inside
+   the transcript folder, and shell commands (`cat`, `head`, `jq`, `grep`, `cp` and the like) that
+   name it, the state folder around it, or `XDG_STATE_HOME`, or that run from inside it. A path
+   written as a glob, with braces or through a variable is expanded as the shell would expand it
+   before it is checked. The hook command ends in `|| exit 2`, because Claude Code blocks a call
+   only on exit status 2: a guard that fails or cannot start then refuses rather than letting the
+   call through.
+
+If you set `XDG_STATE_HOME`, add deny rules for that folder as well. The hook works on a
+command's words, so a command that reaches the folder without naming it (a `find` over your home
+folder, say) is not caught. Claude Code's sandbox (`sandbox.filesystem.denyRead`) is what closes
+that. None of this stops you from reading your own transcripts.
+
 ## Reading the audit log
 
 ```sh
@@ -288,6 +344,7 @@ jq 'select(.decision != "auto")' ~/.local/state/angreal/audit.jsonl
 ```sh
 go test -race ./...
 golangci-lint run
+python3 -I -m unittest discover -s contrib/claude-code   # the transcript guard
 ```
 
 ## License

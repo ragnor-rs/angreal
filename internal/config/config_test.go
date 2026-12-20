@@ -173,6 +173,10 @@ func TestInvalidSettingsAreRefusedNamingTheEntry(t *testing.T) {
 		"web search address query":    {"[web_search]\nurl = \"http://127.0.0.1:8888/?q=x\"", "web_search.url"},
 		"web search address no host":  {"[web_search]\nurl = \"http:///searxng\"", "web_search.url"},
 		"web search address password": {"[web_search]\nurl = \"http://u:secret@127.0.0.1:8888\"", "web_search.url must not carry a user name or password"},
+		"transcripts typo":            {"[transcripts]\nenable = false", `"transcripts.enable"`},
+		"transcripts as text":         {"[transcripts]\nenabled = \"no\"", `"transcripts.enabled"`},
+		"transcripts as bool":         {"transcripts = false", `"transcripts"`},
+		"derived dir key":             {"TranscriptDir = \"/tmp\"", `"TranscriptDir"`},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -458,5 +462,43 @@ func TestPromptFileIsReadOnceAndGrantsNoAccess(t *testing.T) {
 	}
 	if len(s.Paths.Readable) != 1 || s.Paths.Readable[0] != env.Dir || len(s.Paths.Writable) != 0 {
 		t.Errorf("readable %v, writable %v; want only the default startup folder, not the prompt's folder", s.Paths.Readable, s.Paths.Writable)
+	}
+}
+
+func TestTranscriptsAreOnByDefaultInTheStateDirectory(t *testing.T) {
+	env, _ := testEnv(t)
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Transcripts.Enabled {
+		t.Error("transcripts are off with no settings file, want on")
+	}
+	// The same place on every OS: macOS's Library folder is not used.
+	if s.TranscriptDir != "/home/u/.local/state/angreal/transcripts" {
+		t.Errorf("transcript dir = %q", s.TranscriptDir)
+	}
+
+	env.XDGStateHome = "/state"
+	if s, _, err = Load(env); err != nil {
+		t.Fatal(err)
+	}
+	if s.TranscriptDir != "/state/angreal/transcripts" {
+		t.Errorf("transcript dir with XDG_STATE_HOME = %q", s.TranscriptDir)
+	}
+}
+
+func TestTranscriptsCanBeTurnedOff(t *testing.T) {
+	env, path := testEnv(t)
+	writeSettings(t, path, "[transcripts]\nenabled = false")
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Transcripts.Enabled {
+		t.Error("transcripts.enabled = false left transcripts on")
+	}
+	if s.LogFile != "/home/u/.local/state/angreal/audit.jsonl" {
+		t.Errorf("turning transcripts off moved the audit log: %q", s.LogFile)
 	}
 }

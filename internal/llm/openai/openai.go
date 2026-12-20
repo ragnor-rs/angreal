@@ -38,7 +38,13 @@ type Client struct {
 	baseURL  string
 	sampling Sampling
 	http     *http.Client
+	// models is what the server listed at its Check.
+	models []string
 }
+
+// Models is the model ids the server listed when Check asked it, in its
+// order; nil before Check succeeds.
+func (c *Client) Models() []string { return c.models }
 
 // New returns a client for the API rooted at baseURL, e.g.
 // http://127.0.0.1:8080/v1. Requests are bounded by their context, not by a
@@ -125,6 +131,8 @@ type chunk struct {
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
+	// Model is the model the server says produced the reply.
+	Model string     `json:"model"`
 	Usage *wireUsage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
@@ -302,6 +310,7 @@ func readStream(r io.Reader, onChunk func(llm.Chunk)) (llm.Message, error) {
 	text := content{onChunk: onChunk}
 	var cs calls
 	var usage *llm.Usage
+	var model string
 	truncated := false
 	for sc.Scan() {
 		line := sc.Text()
@@ -311,7 +320,9 @@ func readStream(r io.Reader, onChunk func(llm.Chunk)) (llm.Message, error) {
 		}
 		data = strings.TrimSpace(data)
 		if data == "[DONE]" {
-			return finish(text.flush(), cs, truncated, usage), nil
+			reply := finish(text.flush(), cs, truncated, usage)
+			reply.Model = model
+			return reply, nil
 		}
 		var ch chunk
 		if err := json.Unmarshal([]byte(data), &ch); err != nil {
@@ -319,6 +330,9 @@ func readStream(r io.Reader, onChunk func(llm.Chunk)) (llm.Message, error) {
 		}
 		if ch.Error != nil {
 			return llm.Message{}, fmt.Errorf("model server: %s", ch.Error.Message)
+		}
+		if model == "" {
+			model = ch.Model
 		}
 		if u := ch.Usage; u != nil {
 			usage = &llm.Usage{PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens}
@@ -418,10 +432,16 @@ func (c *Client) Check(ctx context.Context) error {
 	// A server that answers 200 on every path (a web app, a proxy's index
 	// page) is not a model server: the model list must decode.
 	var models struct {
-		Data []json.RawMessage `json:"data"`
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&models); err != nil || models.Data == nil {
 		return fmt.Errorf("the server at %s did not answer %s/models with a model list; is this an OpenAI-compatible API root?", c.baseURL, c.baseURL)
+	}
+	c.models = make([]string, 0, len(models.Data))
+	for _, m := range models.Data {
+		c.models = append(c.models, m.ID)
 	}
 	return nil
 }

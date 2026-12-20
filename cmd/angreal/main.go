@@ -24,6 +24,7 @@ import (
 	"github.com/ragnor-rs/angreal/internal/llm/openai"
 	"github.com/ragnor-rs/angreal/internal/loop"
 	"github.com/ragnor-rs/angreal/internal/terangreal"
+	"github.com/ragnor-rs/angreal/internal/transcript"
 )
 
 func main() {
@@ -102,14 +103,33 @@ func run(stdin io.Reader, stdout io.Writer) error {
 		return err
 	}
 
+	// After the server check, so a session that never starts leaves no
+	// transcript behind.
+	var record *transcript.Writer
+	transcriptLine := "off (transcripts.enabled = false in the settings)"
+	if settings.Transcripts.Enabled {
+		record, err = transcript.Open(settings.TranscriptDir, transcript.Header{
+			Model: settings.Model, ServerModels: client.Models(), Backend: b.URL, Started: time.Now(),
+		})
+		if err != nil {
+			transcriptLine = "NOT RECORDED — " + err.Error()
+			_, _ = fmt.Fprintf(stdout, "[%s; this session is not being recorded]\n", err)
+		} else {
+			transcriptLine = record.Path()
+			defer func() { _ = record.Close() }()
+		}
+	}
+	transcriptFailed := false
+
 	in := newLineReader(stdin)
 	printer := &chunkPrinter{w: stdout, terminal: isTerminal(stdout), hide: settings.Display.Reasoning == "hidden"}
 	agent := &loop.Agent{
-		Backend: client,
-		Model:   settings.Model,
-		Tools:   tools,
-		Confirm: &terminalConfirmer{in: in, out: stdout},
-		Log:     log,
+		Backend:    client,
+		Model:      settings.Model,
+		Tools:      tools,
+		Confirm:    &terminalConfirmer{in: in, out: stdout},
+		Log:        log,
+		Transcript: record,
 		Limits: loop.Limits{
 			MaxSteps:           settings.Limits.MaxSteps,
 			MaxToolCalls:       settings.Limits.MaxToolCallsPerTurn,
@@ -123,7 +143,10 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	}
 	agent.SetSystemPrompt(settings.SystemPrompt)
 
-	banner(stdout, settings, from)
+	banner(stdout, settings, from, transcriptLine)
+	// The system prompt is the transcript's first message: a failure on it
+	// is told before the first prompt.
+	transcriptFailed = transcriptNotice(stdout, record, transcriptFailed)
 	for {
 		_, _ = fmt.Fprint(stdout, "\n> ")
 		line, err := in.next(context.Background())
@@ -160,13 +183,29 @@ func run(stdin io.Reader, stdout io.Writer) error {
 		if size, ok := agent.Size(); ok {
 			_, _ = io.WriteString(stdout, budgetWarning(size, settings.Limits.TokenBudget))
 		}
+		transcriptFailed = transcriptNotice(stdout, record, transcriptFailed)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
 	}
 }
 
-func banner(w io.Writer, s *config.Settings, from string) {
+// transcriptNotice tells the person, once, that the transcript stopped being
+// written, so they do not go on believing the session is recorded. It
+// returns whether the failure has been told.
+func transcriptNotice(w io.Writer, record *transcript.Writer, told bool) bool {
+	if told {
+		return true
+	}
+	err := record.Err()
+	if err == nil {
+		return false
+	}
+	_, _ = fmt.Fprintf(w, "[transcript: writing %s failed: %s; the rest of this session is not being recorded]\n", record.Path(), err)
+	return true
+}
+
+func banner(w io.Writer, s *config.Settings, from, transcriptLine string) {
 	source := "built-in defaults (no settings file)"
 	if from != "" {
 		source = from
@@ -187,9 +226,9 @@ func banner(w io.Writer, s *config.Settings, from string) {
 	default:
 		search = "through " + s.WebSearch.URL
 	}
-	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nsystem prompt: %s\nreadable: %s\nwritable: %s\nweb search: %s\naudit log: %s\nreasoning: %s, %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
+	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nsystem prompt: %s\nreadable: %s\nwritable: %s\nweb search: %s\naudit log: %s\ntranscript: %s\nreasoning: %s, %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
 		model, s.Backend.URL, source, promptSource(s), listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), search, s.LogFile,
-		effort, s.Display.Reasoning, s.Limits.TokenBudget)
+		transcriptLine, effort, s.Display.Reasoning, s.Limits.TokenBudget)
 }
 
 // promptSource says where the system prompt in force came from.

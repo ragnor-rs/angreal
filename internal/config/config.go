@@ -30,14 +30,19 @@ type Settings struct {
 	// SystemPromptFile names a file whose text is the system prompt, read once
 	// at load instead of an inline SystemPrompt. After loading it is the
 	// resolved path, and SystemPrompt holds the file's text.
-	SystemPromptFile string    `toml:"system_prompt_file"`
-	LogFile          string    `toml:"log_file"`
-	Backend          Backend   `toml:"backend"`
-	Paths            Paths     `toml:"paths"`
-	Limits           Limits    `toml:"limits"`
-	Tools            Tools     `toml:"tools"`
-	Display          Display   `toml:"display"`
-	WebSearch        WebSearch `toml:"web_search"`
+	SystemPromptFile string      `toml:"system_prompt_file"`
+	LogFile          string      `toml:"log_file"`
+	Backend          Backend     `toml:"backend"`
+	Paths            Paths       `toml:"paths"`
+	Limits           Limits      `toml:"limits"`
+	Tools            Tools       `toml:"tools"`
+	Display          Display     `toml:"display"`
+	WebSearch        WebSearch   `toml:"web_search"`
+	Transcripts      Transcripts `toml:"transcripts"`
+
+	// TranscriptDir is where session transcripts go: angreal's folder in
+	// the user's state directory. It is derived, never read from the file.
+	TranscriptDir string `toml:"-"`
 }
 
 // WebSearch says where web_search sends its queries.
@@ -45,6 +50,11 @@ type WebSearch struct {
 	// URL is the root of the SearXNG instance, e.g. http://127.0.0.1:8888.
 	// It must be set when web_search is enabled.
 	URL string `toml:"url"`
+}
+
+// Transcripts says whether each session is saved as a transcript.
+type Transcripts struct {
+	Enabled bool `toml:"enabled"`
 }
 
 // Backend says which OpenAI-compatible server to talk to and how to sample.
@@ -140,8 +150,9 @@ func Defaults() Settings {
 			MaxFetchBytes:       2 << 20,
 			TokenBudget:         32768,
 		},
-		Tools:   Tools{Enabled: []string{"read_file", "list_dir", "search_files", "jq"}},
-		Display: Display{Reasoning: "dimmed"},
+		Tools:       Tools{Enabled: []string{"read_file", "list_dir", "search_files", "jq"}},
+		Display:     Display{Reasoning: "dimmed"},
+		Transcripts: Transcripts{Enabled: true},
 	}
 }
 
@@ -326,23 +337,31 @@ func (s *Settings) resolvePaths(env Env) error {
 			return fmt.Errorf("paths.writable: %w", err)
 		}
 	}
+	s.TranscriptDir = filepath.Join(StateDir(env), "transcripts")
 	if s.SystemPromptFile != "" {
 		if s.SystemPromptFile, err = resolve(s.SystemPromptFile, env); err != nil {
 			return fmt.Errorf("system_prompt_file: %w", err)
 		}
 	}
 	if s.LogFile == "" {
-		state := env.XDGStateHome
-		if state == "" {
-			state = filepath.Join(env.Home, ".local", "state")
-		}
-		s.LogFile = filepath.Join(state, "angreal", "audit.jsonl")
+		s.LogFile = filepath.Join(StateDir(env), "audit.jsonl")
 		return nil
 	}
 	if s.LogFile, err = resolve(s.LogFile, env); err != nil {
 		return fmt.Errorf("log_file: %w", err)
 	}
 	return nil
+}
+
+// StateDir is angreal's folder in the user's state directory: the one
+// XDG_STATE_HOME names when it is set and not empty, otherwise .local/state in
+// the home directory. The same place is used on every OS, macOS included.
+func StateDir(env Env) string {
+	state := env.XDGStateHome
+	if state == "" {
+		state = filepath.Join(env.Home, ".local", "state")
+	}
+	return filepath.Join(state, "angreal")
 }
 
 // resolveRoot resolves a root and refuses one that reaches into another

@@ -131,7 +131,7 @@ func TestBannerNamesWhereTheSystemPromptCameFrom(t *testing.T) {
 		"system prompt: built-in default\n":             {SystemPrompt: config.DefaultSystemPrompt},
 	} {
 		var out strings.Builder
-		banner(&out, &s, "/cfg/angreal/settings.toml")
+		banner(&out, &s, "/cfg/angreal/settings.toml", "off")
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("banner %q does not say %q", out.String(), want)
 		}
@@ -194,7 +194,7 @@ func TestBannerSaysWhereWebSearchGoes(t *testing.T) {
 		s.Tools.Enabled, s.Tools.Permissions = c.enabled, c.perms
 		s.WebSearch.URL = "http://127.0.0.1:8888"
 		var out strings.Builder
-		banner(&out, &s, "")
+		banner(&out, &s, "", "off")
 		if !strings.Contains(out.String(), c.want) {
 			t.Errorf("tools %v, permissions %v: banner lacks %q:\n%s", c.enabled, c.perms, c.want, out.String())
 		}

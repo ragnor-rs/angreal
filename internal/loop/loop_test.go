@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,12 +15,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ragnor-rs/angreal/internal/audit"
 	"github.com/ragnor-rs/angreal/internal/llm"
 	"github.com/ragnor-rs/angreal/internal/llm/openai"
 	"github.com/ragnor-rs/angreal/internal/terangreal"
+	"github.com/ragnor-rs/angreal/internal/transcript"
 )
 
 // scripted is a fake backend: it answers each Chat with the next reply and
@@ -768,6 +771,190 @@ func TestNewConversationStartsWithNoSize(t *testing.T) {
 	f.agent.SetSystemPrompt("sys")
 	if size, ok := f.agent.Size(); ok {
 		t.Errorf("size = %+v after starting over, want none", size)
+	}
+}
+
+// withTranscript records the fixture's conversation from its system prompt
+// on, and returns the transcript's file.
+func (f *fixture) withTranscript(t *testing.T) string {
+	t.Helper()
+	w, err := transcript.Open(t.TempDir(), transcript.Header{Model: "m", Backend: "http://x/v1", Started: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	f.agent.Transcript = w
+	f.agent.SetSystemPrompt("sys")
+	return w.Path()
+}
+
+// transcriptLines reads the transcript as it stands, without closing it, as a
+// reader would after the session was killed.
+func transcriptLines(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []map[string]any
+	for line := range strings.Lines(string(raw)) {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("transcript line %q: %v", line, err)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// who is a transcript entry in short: its type, then its role or tool, then
+// its decision where it has one.
+func who(e map[string]any) string {
+	s := fmt.Sprint(e["type"])
+	for _, k := range []string{"role", "tool", "decision"} {
+		if v, ok := e[k]; ok {
+			s += " " + fmt.Sprint(v)
+		}
+	}
+	return s
+}
+
+func TestTranscriptHoldsTheWholeConversationInOrder(t *testing.T) {
+	long := strings.Repeat("x", 2000) // past the fixture's 1000-byte cap
+	f := newFixture(t,
+		toolsReply(
+			call("auto_tool", `{"text":"`+long+`"}`),
+			call("confirm_tool", `{"text":"ran confirmed"}`),
+			call("confirm_tool", `{"text":"x"}`),
+			call("deny_tool", `{}`),
+			call("no_such_tool", `{}`),
+			call("auto_tool", `{bad`),
+			call("auto_tool", `{"text":"one too many"}`),
+		),
+		llm.Message{Content: "done"},
+	)
+	f.agent.Limits.MaxToolCalls = 6
+	f.agent.Confirm = &answers{true, false} // the first confirm allowed, the second declined
+	path := f.withTranscript(t)
+	if _, err := f.agent.Turn(t.Context(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+
+	got := transcriptLines(t, path)
+	var order []string
+	for _, e := range got {
+		order = append(order, who(e))
+	}
+	want := []string{
+		"session angreal",
+		"message system",
+		"message user",
+		"message assistant",
+		"tool_call auto_tool auto", "message tool auto_tool",
+		"tool_call confirm_tool confirmed", "message tool confirm_tool",
+		"tool_call confirm_tool declined", "message tool confirm_tool",
+		"tool_call deny_tool denied", "message tool deny_tool",
+		"tool_call no_such_tool unknown", "message tool no_such_tool",
+		"tool_call auto_tool auto", "message tool auto_tool", // ran, and failed on its arguments
+		"tool_call auto_tool over_limit", "message tool auto_tool",
+		"message assistant",
+	}
+	if strings.Join(order, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("transcript order:\n%s\nwant:\n%s", strings.Join(order, "\n"), strings.Join(want, "\n"))
+	}
+	if got[1]["content"] != "sys" || got[2]["content"] != "hello" || got[18]["content"] != "done" {
+		t.Errorf("system, user or final reply content is wrong: %v %v %v", got[1], got[2], got[18])
+	}
+	if calls := got[3]["tool_calls"].([]any); len(calls) != 7 {
+		t.Errorf("assistant entry holds %d tool calls, want 7", len(calls))
+	}
+	if got[14]["error"] == nil || got[14]["arguments"] != "{bad" {
+		t.Errorf("the failed call's error or arguments are missing: %v", got[14])
+	}
+	if args := got[6]["arguments"].(map[string]any); args["text"] != "ran confirmed" {
+		t.Errorf("tool call arguments = %v", got[6]["arguments"])
+	}
+	if got[7]["content"] != "ran confirmed" {
+		t.Errorf("the confirmed call's result = %v, want its output", got[7]["content"])
+	}
+	// Each result is recorded as the model received it, cap and all.
+	results := f.toolResults()
+	if !strings.Contains(results[0], "[truncated") {
+		t.Fatalf("the long result was not capped: %d bytes", len(results[0]))
+	}
+	for i, line := range []int{5, 7, 9, 11, 13, 15, 17} {
+		if got[line]["content"] != results[i] {
+			t.Errorf("result %d in the transcript = %q, the model got %q", i, got[line]["content"], results[i])
+		}
+		if got[line]["tool_call_id"] != got[line-1]["tool_call_id"] {
+			t.Errorf("result %d does not name its call", i)
+		}
+	}
+}
+
+// answers is a confirmer that gives its answers in order, then declines.
+type answers []bool
+
+func (a *answers) Confirm(context.Context, string, json.RawMessage, string) (bool, error) {
+	if len(*a) == 0 {
+		return false, nil
+	}
+	yes := (*a)[0]
+	*a = (*a)[1:]
+	return yes, nil
+}
+
+// cancelling is a backend whose second request is cut short by Ctrl-C.
+type cancelling struct {
+	scripted
+	cancel context.CancelFunc
+}
+
+func (c *cancelling) Chat(ctx context.Context, req llm.Request, onChunk func(llm.Chunk)) (llm.Message, error) {
+	if len(c.requests) == 1 {
+		c.cancel()
+		<-ctx.Done()
+		c.requests = append(c.requests, req)
+		return llm.Message{}, ctx.Err()
+	}
+	return c.scripted.Chat(ctx, req, onChunk)
+}
+
+func TestTranscriptKeepsWhatCameBeforeACancelledTurn(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.agent.Backend = &cancelling{scripted: scripted{replies: []llm.Message{toolsReply(call("auto_tool", `{"text":"ok"}`))}}, cancel: cancel}
+	path := f.withTranscript(t)
+	if _, err := f.agent.Turn(ctx, "go"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("turn ended with %v, want cancelled", err)
+	}
+	var order []string
+	for _, e := range transcriptLines(t, path) {
+		order = append(order, who(e))
+	}
+	want := "session angreal\nmessage system\nmessage user\nmessage assistant\ntool_call auto_tool auto\nmessage tool auto_tool"
+	if got := strings.Join(order, "\n"); got != want {
+		t.Errorf("transcript after Ctrl-C:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestTranscriptKeepsWhatCameBeforeATurnFailed(t *testing.T) {
+	f := newFixture(t, llm.Message{Content: "first answer"}) // the second turn finds the script exhausted
+	path := f.withTranscript(t)
+	if _, err := f.agent.Turn(t.Context(), "one"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.agent.Turn(t.Context(), "two"); err == nil {
+		t.Fatal("the second turn succeeded, want the backend's error")
+	}
+	var order []string
+	for _, e := range transcriptLines(t, path) {
+		order = append(order, who(e)+" "+fmt.Sprint(e["content"]))
+	}
+	want := "session angreal <nil>\nmessage system sys\nmessage user one\nmessage assistant first answer\nmessage user two"
+	if got := strings.Join(order, "\n"); got != want {
+		t.Errorf("transcript:\n%s\nwant:\n%s", got, want)
 	}
 }
 
