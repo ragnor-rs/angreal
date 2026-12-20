@@ -22,12 +22,15 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   only known once `</think>` arrives, so it is shown as plain text up to there, then dropped
   from what is sent back. A reply the server cut off at
   `max_tokens` is reported as cut off, and any tool call in it is not run.
-- Lets the model call tools. Today: `read_file` and `list_dir`.
+- Lets the model call tools. Today: `read_file` and `list_dir`. Arguments a server sends as
+  strings (as `mlx_lm.server` does) are converted to the integer, number or boolean type the
+  tool declares before you are asked, the tool runs and the call is logged; a value that is not
+  of that type is refused and the model told which argument was wrong.
 - Confines every file access to the folders you grant, using Go's `os.Root`, so `..` and symlinks
   cannot reach outside them. Folders inside other users' homes, or containing them, are refused.
 - Asks you before any tool marked `confirm` runs, and never runs a tool marked `deny`.
 - Caps steps per turn, tool calls per turn, tool output and file reads.
-- Writes every tool call — run, declined, denied, unknown or over a cap — to an audit log, one
+- Writes every tool call — run, declined, denied, refused, unknown or over a cap — to an audit log, one
   JSON object per line. If the log cannot be written, the session stops rather than run unlogged.
 
 ## Requirements

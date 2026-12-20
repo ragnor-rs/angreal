@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/ragnor-rs/angreal/internal/llm"
@@ -130,11 +129,14 @@ func (r *Registry) Specs() []llm.ToolSpec {
 }
 
 // CoerceArgs converts top-level argument values that arrived as strings to
-// the type the tool's schema gives them, where the string parses as that
-// type: some servers pass every parameter value as a string. Anything else,
-// including arguments that are not a JSON object, is returned unchanged for
-// the tool's own decoding to accept or refuse.
-func CoerceArgs(schema, args json.RawMessage) json.RawMessage {
+// the type the tool's schema declares for them: some servers, mlx-lm's tool
+// parser among them, pass every parameter value as a string. A string
+// declared integer, number or boolean that is not a value of that type is an
+// error naming the argument, the type and the value; it is never rounded or
+// guessed. Values already of a non-string type, arguments declared as
+// strings or not declared at all, and arguments that are not a JSON object
+// are returned unchanged, for the tool's own decoding to accept or refuse.
+func CoerceArgs(schema, args json.RawMessage) (json.RawMessage, error) {
 	var s struct {
 		Properties map[string]struct {
 			Type string `json:"type"`
@@ -142,46 +144,88 @@ func CoerceArgs(schema, args json.RawMessage) json.RawMessage {
 	}
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(schema, &s) != nil || json.Unmarshal(args, &obj) != nil {
-		return args
+		return args, nil
 	}
+	names := make([]string, 0, len(obj))
+	for name := range obj {
+		names = append(names, name)
+	}
+	sort.Strings(names) // so the error for several bad values is always the same one
 	changed := false
-	for name, raw := range obj {
+	for _, name := range names {
 		var str string
-		if json.Unmarshal(raw, &str) != nil {
-			continue // not a string: nothing to coerce
+		if json.Unmarshal(obj[name], &str) != nil {
+			continue // not a string: nothing to convert
 		}
-		var v any
-		var err error
-		switch s.Properties[name].Type {
-		case "integer":
-			v, err = strconv.ParseInt(strings.TrimSpace(str), 10, 64)
-		case "number":
-			v, err = strconv.ParseFloat(strings.TrimSpace(str), 64)
-		case "boolean":
-			v, err = strconv.ParseBool(strings.TrimSpace(str))
-		case "array", "object":
-			trimmed := strings.TrimSpace(str)
-			if json.Valid([]byte(trimmed)) {
-				obj[name], changed = json.RawMessage(trimmed), true
+		typ := s.Properties[name].Type
+		trimmed := strings.TrimSpace(str)
+		var enc json.RawMessage
+		switch typ {
+		case "integer", "number":
+			n, ok := jsonNumber(trimmed)
+			if ok && typ == "integer" {
+				_, err := n.Int64() // refuses a fraction, an exponent and overflow
+				ok = err == nil
+			} else if ok {
+				_, err := n.Float64() // refuses a value no float64 holds
+				ok = err == nil
 			}
-			continue
+			if !ok {
+				return nil, conversionError(name, typ, str)
+			}
+			enc = json.RawMessage(n)
+		case "boolean":
+			switch {
+			case strings.EqualFold(trimmed, "true"):
+				enc = json.RawMessage("true")
+			case strings.EqualFold(trimmed, "false"):
+				enc = json.RawMessage("false")
+			default:
+				return nil, conversionError(name, typ, str)
+			}
+		case "array", "object":
+			if !json.Valid([]byte(trimmed)) {
+				continue
+			}
+			enc = json.RawMessage(trimmed)
 		default:
 			continue
 		}
-		if err != nil {
-			continue
-		}
-		enc, _ := json.Marshal(v)
 		obj[name], changed = enc, true
 	}
 	if !changed {
-		return args
+		return args, nil
 	}
 	out, err := json.Marshal(obj)
 	if err != nil {
-		return args
+		return nil, fmt.Errorf("invalid arguments: %w", err)
 	}
-	return out
+	return out, nil
+}
+
+// jsonNumber reads s as a JSON number literal and nothing else: the JSON
+// grammar has no NaN, Inf, hexadecimal, underscores, leading '+' or leading
+// zeros, all of which strconv.ParseFloat accepts.
+func jsonNumber(s string) (json.Number, bool) {
+	if s == "" || (s[0] != '-' && (s[0] < '0' || s[0] > '9')) {
+		return "", false // also keeps a quoted literal from decoding as a string
+	}
+	var n json.Number
+	if json.Unmarshal([]byte(s), &n) != nil {
+		return "", false
+	}
+	return n, true
+}
+
+func conversionError(name, typ, value string) error {
+	return fmt.Errorf("invalid arguments: %q must be %s %s, got %q", name, article(typ), typ, value)
+}
+
+func article(typ string) string {
+	if typ == "integer" {
+		return "an"
+	}
+	return "a"
 }
 
 // decodeArgs strictly decodes a model's arguments into v: unknown fields and
