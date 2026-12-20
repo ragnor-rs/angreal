@@ -85,6 +85,9 @@ model = ""
 system_prompt = """
 You are a helpful assistant running locally. ...
 """
+# Or keep the prompt in a file of its own, instead of system_prompt above
+# (stating both stops angreal at start). See "The system prompt" below.
+# system_prompt_file = "~/models/prompts/critic.md"
 # Where the audit log goes. Default: $XDG_STATE_HOME/angreal/audit.jsonl,
 # or ~/.local/state/angreal/audit.jsonl.
 # log_file = "~/.local/state/angreal/audit.jsonl"
@@ -126,6 +129,21 @@ enabled = ["read_file", "list_dir", "search_files"]
 # Override a tool's default permission: "auto", "confirm" or "deny".
 # list_dir = "confirm"
 ```
+
+## The system prompt
+
+The system prompt is sent once, at the start of the conversation. Write it inline as
+`system_prompt`, or name a file that holds it with `system_prompt_file`, so you can keep prompts in
+a folder of your own and point angreal at one. Not both: a settings file stating both keys stops
+angreal at start, naming them. With neither, the built-in default prompt is used. The start banner
+says which prompt is in force: the file's path, inline, or the built-in default.
+
+`system_prompt_file` is resolved like the other paths: `~` is your home folder, and a relative path
+is taken from the folder angreal is started in. angreal reads the file once, at start; editing it
+while angreal runs does not change the running conversation. The file must be a regular file of
+UTF-8 text, not empty, and at most 64 KiB. Otherwise angreal stops at start, naming the file and
+the reason, rather than starting with no prompt, the default one or part of the file. angreal
+reads the file itself: naming it does not let the model or its tools read anything in its folder.
 
 ## Long conversations
 
