@@ -27,7 +27,8 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   to jq on standard input, so jq opens no file by name; jq sees none of angreal's environment variables, a
   filter that starts with a comment or a `module`, `import` or `include` directive is refused, a
   file over `max_read_bytes` is refused rather than cut, and jq is stopped after 10 seconds or once
-  its output passes `max_tool_output_bytes`. Arguments a server sends as
+  its output passes `max_tool_output_bytes`. Nothing limits the memory jq takes within those 10
+  seconds, so a filter such as `[range(1e9)]` can briefly use gigabytes. Arguments a server sends as
   strings (as `mlx_lm.server` does) are converted to the integer, number or boolean type the
   tool declares before you are asked, the tool runs and the call is logged; a value that is not
   of that type is refused and the model told which argument was wrong.

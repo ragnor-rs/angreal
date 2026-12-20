@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -106,15 +107,26 @@ func (t *JQ) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 		return "", err
 	}
 
-	// One empty directory is jq's HOME (so no ~/.jq is loaded, whichever way
-	// a jq build looks for a home), its working directory and its module
-	// search path. The search path matters only if the directive check above
-	// ever misses: a directive's "search" key replaces it.
-	empty, err := os.MkdirTemp("", "angreal-jq-")
+	// An empty directory is jq's HOME, so no ~/.jq is sourced (jq loads it
+	// through a search key of its own, which -L does not confine), its
+	// working directory and its module search path, which confines what
+	// modulemeta can look up by name: modulemeta is a builtin, not a
+	// directive, so the check above never sees it. The filter is written
+	// beside that directory and read with -f, so no model text is an
+	// argument at all; "--" before the program is refused by jq before 1.7.1.
+	work, err := os.MkdirTemp("", "angreal-jq-")
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = os.RemoveAll(empty) }()
+	defer func() { _ = os.RemoveAll(work) }()
+	empty := filepath.Join(work, "empty")
+	program := filepath.Join(work, "filter.jq")
+	if err := os.Mkdir(empty, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(program, []byte(args.Filter), 0o600); err != nil {
+		return "", err
+	}
 
 	timeout := t.Timeout
 	if timeout <= 0 {
@@ -124,10 +136,11 @@ func (t *JQ) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	defer cancel()
 
 	stdout := &boundedBuffer{max: max(t.MaxOutputBytes-len(jqCutNotice), 0), full: cancel}
-	stderr := &boundedBuffer{max: jqMaxStderrBytes}
-	// The filter follows "--", so it is never read as an option whatever it
-	// starts with; -c keeps each value on one line, so more fit in the cap.
-	cmd := exec.CommandContext(runCtx, path, "-c", "-L", empty, "--", args.Filter) //nolint:gosec // an argument list with no shell; model input is confined to the filter after "--"
+	// jq writes its error last, after any debug or stderr output the filter
+	// made, so the end of what it wrote is kept.
+	stderr := &tailBuffer{max: jqMaxStderrBytes}
+	// -c keeps each value on one line, so more fit in the cap.
+	cmd := exec.CommandContext(runCtx, path, "-c", "-L", empty, "-f", program) //nolint:gosec // an argument list with no shell and no model text: the filter is read from a file angreal wrote
 	cmd.Env = []string{"HOME=" + empty}
 	cmd.Dir = empty
 	cmd.Stdin = bytes.NewReader(data)
@@ -148,7 +161,7 @@ func (t *JQ) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 		if !errors.As(runErr, &exitErr) {
 			return "", fmt.Errorf("running jq: %w", runErr)
 		}
-		msg := strings.TrimSpace(stderr.buf.String())
+		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = fmt.Sprintf("exit status %d and no error output", exitErr.ExitCode())
 		}
@@ -214,6 +227,35 @@ type boundedBuffer struct {
 	max  int
 	over bool
 	full func()
+}
+
+// tailBuffer keeps the last max bytes written to it.
+type tailBuffer struct {
+	buf  []byte
+	max  int
+	over bool
+}
+
+func (w *tailBuffer) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	if extra := len(w.buf) - w.max; extra > 0 {
+		w.buf = append(w.buf[:0], w.buf[extra:]...)
+		w.over = true
+	}
+	return len(p), nil
+}
+
+// String returns what was kept, starting at a whole line where the start was
+// dropped.
+func (w *tailBuffer) String() string {
+	if !w.over {
+		return string(w.buf)
+	}
+	s := string(w.buf)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[i+1:]
+	}
+	return "[earlier error output dropped]\n" + s
 }
 
 func (w *boundedBuffer) Write(p []byte) (int, error) {

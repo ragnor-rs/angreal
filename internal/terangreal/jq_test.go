@@ -128,6 +128,48 @@ func TestJQFilterReadsNothingButTheNamedFile(t *testing.T) {
 	}
 }
 
+func TestJQLoadsNothingFromTheHarnessHome(t *testing.T) {
+	root, _ := jqSandbox(t)
+	tool := newJQ(t, root)
+
+	// jq sources ~/.jq when it is a file, through a search key of its own.
+	fileHome := t.TempDir()
+	write(t, filepath.Join(fileHome, ".jq"), `def leak: "TOP SECRET HOME FILE";`)
+	t.Setenv("HOME", fileHome)
+	got, err := runJQ(t, tool, "data.json", "leak")
+	if err == nil || strings.Contains(got+err.Error(), "TOP SECRET") {
+		t.Fatalf("a ~/.jq file reached the filter: %q, %v", got, err)
+	}
+
+	// modulemeta looks a module up by name without any directive.
+	dirHome := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dirHome, ".jq"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dirHome, ".jq", "m.jq"), `module {secret: "TOP SECRET MODULE META"}; def leak: 1;`)
+	t.Setenv("HOME", dirHome)
+	for _, filter := range []string{`"m" | modulemeta`, `"data" | modulemeta`} {
+		got, err := runJQ(t, tool, "data.json", filter)
+		msg := got
+		if err != nil {
+			msg += err.Error()
+		}
+		if strings.Contains(msg, "TOP SECRET") {
+			t.Fatalf("%s reached a module outside the named file: %q", filter, msg)
+		}
+	}
+}
+
+func TestJQKeepsItsErrorPastDebugOutput(t *testing.T) {
+	root, _ := jqSandbox(t)
+	tool := newJQ(t, root)
+
+	got, err := runJQ(t, tool, "data.json", `[range(2000) | debug] | error("the real failure")`)
+	if err == nil || !strings.Contains(err.Error(), "the real failure") {
+		t.Fatalf("an error after much debug output = %q, %v", got, err)
+	}
+}
+
 func TestJQKeysNamedLikeDirectivesStillWork(t *testing.T) {
 	root, _ := jqSandbox(t)
 	write(t, filepath.Join(root, "tsconfig.json"), `{"include":["src"],"import":1,"module":"esnext"}`)
@@ -182,18 +224,15 @@ func TestJQFilterIsNeverAnOptionNorShell(t *testing.T) {
 		}
 	}
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The marker is an absolute path, so a shell would create it wherever it
+	// ran, including jq's own temporary working directory.
+	marker := filepath.Join(t.TempDir(), "pwned")
 	for _, filter := range []string{
-		`"$(touch pwned)"`, "\"`touch pwned`\"", `"x"; touch pwned`, `. | "a" | ascii_downcase`,
+		`"$(touch ` + marker + `)"`, "\"`touch " + marker + "`\"", `"x"; touch ` + marker, `"x" | touch ` + marker,
 	} {
 		_, _ = runJQ(t, tool, "num.json", filter)
-		for _, dir := range []string{root, cwd} {
-			if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
-				t.Fatalf("filter %q ran a shell command", filter)
-			}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("filter %q ran a shell command", filter)
 		}
 	}
 	got, err = runJQ(t, tool, "num.json", `"$(touch pwned); `+"`id`"+` | ls"`)
