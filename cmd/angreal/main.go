@@ -74,6 +74,7 @@ func run(stdin io.Reader, stdout io.Writer) error {
 		terangreal.Builtins(terangreal.Env{
 			Readable: readable, Writable: writable,
 			MaxReadBytes: settings.Limits.MaxReadBytes, MaxWriteBytes: settings.Limits.MaxWriteBytes,
+			MaxOutputBytes: settings.Limits.MaxToolOutputBytes,
 		}),
 		settings.Tools.Enabled, settings.Tools.Permissions)
 	if err != nil {
@@ -153,6 +154,9 @@ func run(stdin io.Reader, stdout io.Writer) error {
 		default:
 			_, _ = fmt.Fprintf(stdout, "[error: %s]\n", visible(turnErr.Error()))
 		}
+		if size, ok := agent.Size(); ok {
+			_, _ = io.WriteString(stdout, budgetWarning(size, settings.Limits.TokenBudget))
+		}
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -172,9 +176,25 @@ func banner(w io.Writer, s *config.Settings, from string) {
 	if effort == "" {
 		effort = "the server's default"
 	}
-	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nreadable: %s\nwritable: %s\naudit log: %s\nreasoning: %s, %s\nCtrl-C cancels a turn, Ctrl-D quits.\n",
+	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nreadable: %s\nwritable: %s\naudit log: %s\nreasoning: %s, %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
 		model, s.Backend.URL, source, listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), s.LogFile,
-		effort, s.Display.Reasoning)
+		effort, s.Display.Reasoning, s.Limits.TokenBudget)
+}
+
+// budgetWarning is the line printed after a reply that leaves the
+// conversation past its token budget, or "" while it is within it. The
+// conversation is never cut to fit: the person decides when to start over.
+func budgetWarning(size loop.Size, budget int) string {
+	if size.Tokens <= budget {
+		return ""
+	}
+	measured := fmt.Sprintf("%d tokens", size.Tokens)
+	if size.Estimated {
+		measured = fmt.Sprintf("about %d tokens (an estimate: the server reported no usage)", size.Tokens)
+	}
+	return fmt.Sprintf("[this conversation is %s, past its budget of %d (limits.token_budget): replies may slow down "+
+		"and the model server may run out of memory; to start a fresh conversation, press Ctrl-D and start angreal again]\n",
+		measured, budget)
 }
 
 func listOrNone(paths []string) string {

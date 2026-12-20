@@ -31,6 +31,16 @@ type Message struct {
 	// Truncated is set on an assistant reply the server stopped at its token
 	// limit, so it may be cut mid-answer or mid-call.
 	Truncated bool
+	// Usage is set on an assistant reply when the server reported the
+	// tokens the request that produced it took.
+	Usage *Usage
+}
+
+// Usage is the token count a server reports for one request: the prompt it
+// was sent, the whole conversation so far, and the reply it generated.
+type Usage struct {
+	PromptTokens     int
+	CompletionTokens int
 }
 
 // ToolCall is one tool invocation the model asked for.

@@ -43,7 +43,7 @@ func TestNoFileMeansBuiltInDefaults(t *testing.T) {
 	if from != "" {
 		t.Errorf("read from %q, want the defaults", from)
 	}
-	if strings.Join(s.Tools.Enabled, ",") != "read_file,list_dir" {
+	if strings.Join(s.Tools.Enabled, ",") != "read_file,list_dir,search_files" {
 		t.Errorf("default tools = %v", s.Tools.Enabled)
 	}
 	if len(s.Paths.Readable) != 1 || s.Paths.Readable[0] != "/work" {
@@ -57,6 +57,21 @@ func TestNoFileMeansBuiltInDefaults(t *testing.T) {
 	}
 	if s.LogFile != "/home/u/.local/state/angreal/audit.jsonl" {
 		t.Errorf("log file = %q", s.LogFile)
+	}
+	if s.Limits.TokenBudget != 32768 {
+		t.Errorf("default token budget = %d, want 32768", s.Limits.TokenBudget)
+	}
+}
+
+func TestTokenBudgetIsASetting(t *testing.T) {
+	env, path := testEnv(t)
+	writeSettings(t, path, "[limits]\ntoken_budget = 65536")
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Limits.TokenBudget != 65536 {
+		t.Errorf("token budget = %d, want the 65536 the file states", s.Limits.TokenBudget)
 	}
 }
 
@@ -131,6 +146,10 @@ func TestInvalidSettingsAreRefusedNamingTheEntry(t *testing.T) {
 		"reasoning display":   {"[display]\nreasoning = \"shown\"", "display.reasoning must be one of dimmed, hidden"},
 		"empty display":       {"[display]\nreasoning = \"\"", "display.reasoning"},
 		"wrong type":          {"model = 3", "line 1"},
+		"zero token budget":   {"[limits]\ntoken_budget = 0", "limits.token_budget must be positive"},
+		"negative budget":     {"[limits]\ntoken_budget = -1", "limits.token_budget must be positive"},
+		"fractional budget":   {"[limits]\ntoken_budget = 1.5", `"limits.token_budget"`},
+		"text budget":         {"[limits]\ntoken_budget = \"32768\"", `"limits.token_budget"`},
 		"broken toml":         {"model = ", "line 1"},
 	}
 	for name, c := range cases {
@@ -182,7 +201,7 @@ func TestPartialFileKeepsTheOtherDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(s.Tools.Enabled, ",") != "read_file,list_dir" {
+	if strings.Join(s.Tools.Enabled, ",") != "read_file,list_dir,search_files" {
 		t.Errorf("enabled = %v, want the default tools kept", s.Tools.Enabled)
 	}
 	if len(s.Paths.Readable) != 1 || s.Paths.Readable[0] != "/work" {

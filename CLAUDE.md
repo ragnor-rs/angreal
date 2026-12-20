@@ -29,7 +29,7 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 - **Loop:** send conversation and tool schemas to the model, execute requested tool calls (after permission checks), return results, repeat until a final answer or the step limit.
 - **Backend:** an OpenAI-compatible `/v1/chat/completions` client with tool calling. The primary target is `mlx_lm.server` (see "Model backend" below). It sits behind a small interface: base URL, model, and sampling params come from the settings, so Ollama (`/v1` endpoint) or other servers work without code changes.
 - **Ter'angreal:** each tool is self-contained: name, description, JSON schema, implementation, and default permission level.
-- **Settings:** one TOML file (`angreal/settings.toml` in the XDG config home) selecting backend, model, sampling, reasoning effort and display, the minimum macOS GPU memory cap to warn below, system prompt, enabled tools, allowed paths, and limits. Absent file → built-in defaults (local mlx_lm.server, read-only tools over the startup directory). Decoded strictly: unknown keys are an error.
+- **Settings:** one TOML file (`angreal/settings.toml` in the XDG config home) selecting backend, model, sampling, reasoning effort and display, the minimum macOS GPU memory cap to warn below, system prompt, enabled tools, allowed paths, and limits (including the conversation token budget). Absent file → built-in defaults (local mlx_lm.server, read-only tools over the startup directory). Decoded strictly: unknown keys are an error.
 
 ## Initial ter'angreal
 
@@ -46,6 +46,7 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 ## Safety rules
 
 - Open every path through `os.Root` for its allowed root, so `..` and symlinks cannot escape it (no check-then-open race).
+  - The one exception is a path handed to an external program, which opens it by name: `search_files` checks each component of the path through `os.Root` and refuses any symlink, then hands the path to `rg`, which does not follow symlinks below it. A symlink swapped into the path by another process between the check and `rg`'s open is not caught; no tool can create a symlink, so the model alone cannot open that window.
 - Invoke external programs with an argument list, never through a shell.
 - Writes require user confirmation unless the settings explicitly opt out. Never delete.
 - Cap tool calls per turn, tool output size, and file read size.
@@ -75,7 +76,7 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 - **Memory constraints (48 GB Mac):**
   - The macOS GPU cap must be raised once per boot: `sudo sysctl iogpu.wired_limit_mb=42000`. With `backend.min_gpu_wired_limit_mb = 42000` in the settings, angreal reads the cap at startup and prints that command if it is lower, rather than letting Metal fail with `Insufficient Memory`; the built-in defaults set no minimum, so nothing is checked without it.
   - Only one model instance fits in memory. The server cannot run alongside `mlx_lm.chat`.
-- **Context:** the model allows 1M tokens, but the practical budget here is 32K–64K. PR #2140 has a known cache leak that can crash Metal at around 15K generated tokens. angreal should track token usage per conversation and warn, or summarize older turns, past a configurable limit.
+- **Context:** the model allows 1M tokens, but the practical budget here is 32K–64K. PR #2140 has a known cache leak that can crash Metal at around 15K generated tokens. angreal takes each conversation's size from the token usage the server reports (`stream_options.include_usage`, which the pinned `mlx_lm.server` honours), or estimates it from the text, and warns after every reply past `limits.token_budget` (default 32768). It never drops history; summarising older turns is separate work.
 - **Facts:** the model can invent citations (observed: fabricated study authors). Settings meant for factual discussion should encourage `web_search` for verification.
 
 ## Environment

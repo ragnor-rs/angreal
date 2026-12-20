@@ -22,21 +22,29 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   only known once `</think>` arrives, so it is shown as plain text up to there, then dropped
   from what is sent back. A reply the server cut off at
   `max_tokens` is reported as cut off, and any tool call in it is not run.
-- Lets the model call tools. Today: `read_file`, `list_dir` and `write_file` (see
-  [Letting the model write files](#letting-the-model-write-files)). Arguments a server sends as
-  strings (as `mlx_lm.server` does) are converted to the integer, number or boolean type the
+- Lets the model call tools. Today: `read_file`, `list_dir`, `write_file` (see
+  [Letting the model write files](#letting-the-model-write-files)) and `search_files`, which searches file
+  contents or file names with [ripgrep](https://github.com/BurntSushi/ripgrep). It skips hidden
+  files, git-ignored files and symbolic links, refuses a path that goes through a symbolic link,
+  ignores any ripgrep config file, and stops a search after 10 seconds. Arguments a server sends
+  as strings (as `mlx_lm.server` does) are converted to the integer, number or boolean type the
   tool declares before you are asked, the tool runs and the call is logged; a value that is not
   of that type is refused and the model told which argument was wrong.
 - Confines every file access to the folders you grant, using Go's `os.Root`, so `..` and symlinks
   cannot reach outside them. Folders inside other users' homes, or containing them, are refused.
 - Asks you before any tool marked `confirm` runs, and never runs a tool marked `deny`.
 - Caps steps per turn, tool calls per turn, tool output, file reads and file writes.
+- Warns you when a conversation grows past a token budget, so you can start a fresh one before the
+  model slows down or its server runs out of memory.
 - Writes every tool call — run, declined, denied, refused, unknown or over a cap — to an audit log, one
   JSON object per line. If the log cannot be written, the session stops rather than run unlogged.
 
 ## Requirements
 
 - Go (the version in `go.mod`)
+- [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) on your `PATH`, for `search_files`
+  (`brew install ripgrep`, or your system's package). Without it the tool tells the model it is
+  not available; the tests need it and fail without it.
 - A running model server with an OpenAI-compatible API and a model that supports tool calling.
   By default angreal talks to `http://127.0.0.1:8080/v1`, where `mlx_lm.server` listens:
 
@@ -58,7 +66,7 @@ Type a message and press Enter. Ctrl-C cancels the current turn (including a pen
 confirmation); Ctrl-D quits.
 
 With no settings file, angreal runs on built-in defaults: the local `mlx_lm.server` and whatever
-model it has loaded, `read_file` and `list_dir` only, **read access to the folder you start it
+model it has loaded, `read_file`, `list_dir` and `search_files` only, **read access to the folder you start it
 in**, and nothing writable.
 
 > ⚠️ Don't start angreal from your home folder with the defaults: the model could then read
@@ -106,14 +114,16 @@ writable = []
 max_steps = 20                 # model round trips per turn
 max_tool_calls_per_turn = 8
 max_tool_output_bytes = 32768  # at least 256; longer results are cut, and the model is told
+                               # (search_files stops ripgrep once its results pass this)
 max_read_bytes = 262144        # longer files are cut, and the model is told
 max_write_bytes = 262144       # write_file refuses longer content, and longer files to replace
+token_budget = 32768           # conversation size past which you are warned
 
 [display]
 reasoning = "dimmed"           # or "hidden": a [thinking…] sign instead of the reasoning
 
 [tools]
-enabled = ["read_file", "list_dir"]
+enabled = ["read_file", "list_dir", "search_files"]
 
 [tools.permissions]
 # Override a tool's default permission: "auto", "confirm" or "deny".
@@ -130,7 +140,7 @@ To turn it on, grant a folder and enable the tool:
 writable = ["~/notes/drafts"]
 
 [tools]
-enabled = ["read_file", "list_dir", "write_file"]
+enabled = ["read_file", "list_dir", "search_files", "write_file"]
 ```
 
 - **You are asked before every write.** angreal shows a diff of the change: the whole content as
@@ -159,6 +169,23 @@ enabled = ["read_file", "list_dir", "write_file"]
 Every write is in the audit log with its decision: `confirmed`, `declined`, `auto`, or `refused`.
 `refused` means the write failed one of the checks above. Usually you were not asked at all. If you
 were asked, the target changed between the diff and your answer, and nothing was written.
+
+## Long conversations
+
+Every request sends the whole conversation, so it grows with each turn, and a local model slows
+down, or its server runs out of memory, well before the model's nominal context limit.
+`limits.token_budget` is the size, in tokens, past which angreal warns you: after every reply that
+leaves the conversation past it, angreal prints its size and the budget. angreal never drops or
+shortens earlier messages to stay under it. To start a fresh conversation, press Ctrl-D and start
+angreal again.
+
+The size is the token count the server reports for the latest request: the prompt it was sent and
+everything the model generated, its reasoning included (angreal asks for it with
+`stream_options.include_usage`; `mlx_lm.server` and Ollama report it). Reasoning is not sent back
+to the model, so with thinking on this runs above what the next request will carry, which is the
+side to err on. Where the server reports no usage, angreal estimates the size from the
+conversation's text at about four bytes a token, leaving the reasoning out, and the warning says it
+is an estimate.
 
 ## The GPU memory cap on macOS
 
