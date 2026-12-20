@@ -22,7 +22,9 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   only known once `</think>` arrives, so it is shown as plain text up to there, then dropped
   from what is sent back. A reply the server cut off at
   `max_tokens` is reported as cut off, and any tool call in it is not run.
-- Lets the model call tools. Today: `read_file`, `list_dir`, `search_files` and `jq`.
+- Lets the model call tools. Today: `read_file`, `list_dir`, `search_files`, `jq`,
+  `write_file` (see [Letting the model write files](#letting-the-model-write-files)) and
+  `web_search` (see [Web search](#web-search)).
   `search_files` searches file contents or file names with [ripgrep](https://github.com/BurntSushi/ripgrep). It skips hidden
   files, git-ignored files and symbolic links, refuses a path that goes through a symbolic link,
   ignores any ripgrep config file, and stops a search after 10 seconds. `jq` runs a
@@ -41,7 +43,7 @@ could alone. angreal does the same for a local model: it gives it controlled acc
 - Confines every file access to the folders you grant, using Go's `os.Root`, so `..` and symlinks
   cannot reach outside them. Folders inside other users' homes, or containing them, are refused.
 - Asks you before any tool marked `confirm` runs, and never runs a tool marked `deny`.
-- Caps steps per turn, tool calls per turn, tool output and file reads.
+- Caps steps per turn, tool calls per turn, tool output, file reads and file writes.
 - Warns you when a conversation grows past a token budget, so you can start a fresh one before the
   model slows down or its server runs out of memory.
 - Writes every tool call — run, declined, denied, refused, unknown or over a cap — to an audit log, one
@@ -119,6 +121,7 @@ top_k = 20                         # 0 leaves it to the server
 # Folders the model may read. Relative paths are taken from the folder angreal
 # is started in; ~ is your home folder. Listing paths here replaces the default.
 readable = ["."]
+# Folders write_file may create or replace files in. None by default.
 writable = []
 
 [limits]
@@ -127,6 +130,7 @@ max_tool_calls_per_turn = 8
 max_tool_output_bytes = 32768  # at least 256; longer results are cut, and the model is told
                                # (search_files stops ripgrep and jq is stopped once their output passes this)
 max_read_bytes = 262144        # longer files are cut, and the model is told (jq refuses them)
+max_write_bytes = 262144       # write_file refuses longer content, and longer files to replace
 token_budget = 32768           # conversation size past which you are warned
 
 [display]
@@ -144,6 +148,46 @@ enabled = ["read_file", "list_dir", "search_files", "jq"]   # add "web_search" t
 # Override a tool's default permission: "auto", "confirm" or "deny".
 # list_dir = "confirm"
 ```
+
+## Letting the model write files
+
+`write_file` creates a file, or replaces one whole, inside `paths.writable`. It is off by default.
+To turn it on, grant a folder and enable the tool:
+
+```toml
+[paths]
+writable = ["~/notes/drafts"]
+
+[tools]
+enabled = ["read_file", "list_dir", "search_files", "jq", "write_file"]
+```
+
+- **You are asked before every write.** angreal shows a diff of the change: the whole content as
+  added lines for a new file, the removed and added lines for an existing one. If parent folders
+  are missing, the prompt lists the ones it will create. Only `y` or `yes` lets the write go ahead.
+  Any other answer, Ctrl-C or end of input leaves the file exactly as it was, and the model is
+  told you declined. Control characters and terminal escapes in the content are shown as
+  `\x1b`-style escapes, so the content cannot hide or rewrite lines of the diff.
+- **Writes run without asking only if you say so.** That takes `write_file = "auto"` under
+  `[tools.permissions]`. Leaving the permission out means every write asks.
+- **Only inside the writable folders.** A path that uses `..`, an absolute path, or a symlink to
+  reach outside them is refused. So is a path in a readable folder that is not writable. Missing
+  parent folders are created only inside a writable folder.
+- **Nothing is deleted.** A path that names a folder, or a symlink, is refused instead of
+  replaced. The new content goes to a temporary file next to the target first, and only then
+  takes the target's place, so a write that fails partway leaves the original as it was.
+  A replaced file keeps its permissions. A read-only file is refused rather than replaced.
+- **What you approved is what is written.** If the file changes between the diff and your yes,
+  the write is refused. A path containing control or formatting characters is refused too, so the
+  path shown in the prompt cannot fake lines of the diff. The prompt shows the path cleaned, which
+  is the file that is written.
+- **Text only, and capped.** Content containing a NUL byte is refused. So is content over
+  `limits.max_write_bytes`, and replacing a file over that size or a binary file, because its diff
+  could not be shown.
+
+Every write is in the audit log with its decision: `confirmed`, `declined`, `auto`, or `refused`.
+`refused` means the write failed one of the checks above. Usually you were not asked at all. If you
+were asked, the target changed between the diff and your answer, and nothing was written.
 
 ## Web search
 
