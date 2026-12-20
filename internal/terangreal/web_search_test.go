@@ -107,7 +107,7 @@ func TestWebSearchTakesNoProxyFromTheEnvironment(t *testing.T) {
 }
 
 func TestWebSearchReportsAnUnreachableInstance(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,5 +280,33 @@ func TestWebSearchPermissions(t *testing.T) {
 		if offered != c.offered {
 			t.Errorf("overrides %v: offered to the model = %v, want %v", c.overrides, offered, c.offered)
 		}
+	}
+}
+
+func TestWebSearchOneLongURLDoesNotHideTheOtherResults(t *testing.T) {
+	s := newSearXNG(t, answerWith([]result{
+		{Title: "long", URL: "https://a/" + strings.Repeat("x", 40000), Content: "first"},
+		{Title: "short", URL: "https://b/", Content: "second"},
+	}))
+	out, err := webSearch(t, &WebSearch{URL: s.URL, MaxOutputBytes: 32 << 10}, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "https://b/") || !strings.Contains(out, "first") {
+		t.Errorf("a result with a long link crowded the others out:\n%.300s", out)
+	}
+	if !strings.Contains(out, "[link cut short]") {
+		t.Errorf("a shortened link is not marked as cut:\n%.300s", out)
+	}
+}
+
+func TestWebSearchEmptyUnresponsivePairsSayNothingEmpty(t *testing.T) {
+	s := newSearXNG(t, answerWith(nil, []string{}))
+	out, err := webSearch(t, &WebSearch{URL: s.URL}, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "No results." {
+		t.Errorf("result = %q, want only %q", out, "No results.")
 	}
 }

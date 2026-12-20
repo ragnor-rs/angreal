@@ -19,11 +19,13 @@ import (
 // DefaultWebSearchTimeout bounds one web_search request.
 const DefaultWebSearchTimeout = 15 * time.Second
 
-// maxTitleRunes and maxSnippetRunes bound one result's title and snippet,
-// so one long entry cannot crowd the others out of the output cap.
+// maxTitleRunes, maxSnippetRunes and maxLinkBytes bound one result's
+// title, snippet and link, so one long entry cannot crowd the others out of
+// the output cap.
 const (
 	maxTitleRunes   = 200
 	maxSnippetRunes = 600
+	maxLinkBytes    = 2048
 )
 
 // maxSearchResponseBytes bounds how much of SearXNG's answer is read.
@@ -196,20 +198,20 @@ func (t *WebSearch) format(a searxngAnswer) string {
 	results := *a.Results
 	if len(results) == 0 {
 		msg := "No results."
-		if len(a.UnresponsiveEngines) > 0 {
-			var names []string
-			for _, e := range a.UnresponsiveEngines {
-				if len(e) > 0 {
-					names = append(names, oneLine(strings.Join(e, ": ")))
-				}
+		var names []string
+		for _, e := range a.UnresponsiveEngines {
+			if name := oneLine(strings.Join(e, ": ")); name != "" {
+				names = append(names, name)
 			}
+		}
+		if len(names) > 0 {
 			msg += " Search engines that did not answer: " + strings.Join(names, "; ") + "."
 		}
 		return msg
 	}
 	var b strings.Builder
 	for i, r := range results {
-		entry := fmt.Sprintf("%d. %s\n   %s\n", i+1, clip(oneLine(r.Title), maxTitleRunes), oneLine(r.URL))
+		entry := fmt.Sprintf("%d. %s\n   %s\n", i+1, clip(oneLine(r.Title), maxTitleRunes), link(oneLine(r.URL)))
 		if s := clip(oneLine(r.Content), maxSnippetRunes); s != "" {
 			entry += "   " + s + "\n"
 		}
@@ -243,6 +245,19 @@ func oneLine(s string) string {
 	return strings.Join(strings.FieldsFunc(s, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
 	}), " ")
+}
+
+// link returns u, or where it is longer than maxLinkBytes its start, marked
+// so the model does not take the shortened link for a working one.
+func link(u string) string {
+	if len(u) <= maxLinkBytes {
+		return u
+	}
+	cut := maxLinkBytes
+	for cut > 0 && !utf8.RuneStart(u[cut]) {
+		cut--
+	}
+	return u[:cut] + " [link cut short]"
 }
 
 // clip shortens s to at most n runes, marking the cut with an ellipsis.

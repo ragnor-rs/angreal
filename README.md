@@ -200,6 +200,8 @@ the model entirely.
 
 - **Only the address you set is contacted.** No proxy from `HTTP_PROXY` or `HTTPS_PROXY` is used
   and no redirect is followed, so set the address SearXNG answers at directly.
+  The address may not contain a user name or password: it is shown at start and in the errors
+  the model and the audit log see.
 - **SearXNG must serve JSON.** Its default settings serve HTML only; add `json` to `search.formats`
   in its `settings.yml`. If you don't, SearXNG answers 403 and the model is told why.
 - **Failures don't end the session.** If the instance can't be reached, takes more than 15 seconds,

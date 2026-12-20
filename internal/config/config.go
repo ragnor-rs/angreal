@@ -356,6 +356,10 @@ func (s *Settings) validate() error {
 		if u, err := url.Parse(w); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
 			u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 			errs = append(errs, fmt.Errorf("web_search.url %q is not an http(s) URL without a query or fragment", w))
+		} else if u.User != nil {
+			// The address is shown in the banner and in every search error
+			// the model and the audit log see, so it may hold no secret.
+			errs = append(errs, errors.New("web_search.url must not carry a user name or password"))
 		}
 	} else if slices.Contains(s.Tools.Enabled, "web_search") {
 		errs = append(errs, errors.New("web_search is in tools.enabled but web_search.url, the address of the SearXNG instance it searches through, is not set"))
