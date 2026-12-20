@@ -73,6 +73,7 @@ type Limits struct {
 	MaxToolCallsPerTurn int   `toml:"max_tool_calls_per_turn"`
 	MaxToolOutputBytes  int   `toml:"max_tool_output_bytes"`
 	MaxReadBytes        int64 `toml:"max_read_bytes"`
+	MaxWriteBytes       int64 `toml:"max_write_bytes"`
 }
 
 // Tools says which ter'angreal are enabled and overrides their permissions.
@@ -109,6 +110,7 @@ func Defaults() Settings {
 			MaxToolCallsPerTurn: 8,
 			MaxToolOutputBytes:  32 << 10,
 			MaxReadBytes:        256 << 10,
+			MaxWriteBytes:       256 << 10,
 		},
 		Tools:   Tools{Enabled: []string{"read_file", "list_dir"}},
 		Display: Display{Reasoning: "dimmed"},
@@ -343,6 +345,7 @@ func (s *Settings) validate() error {
 		"limits.max_tool_calls_per_turn": int64(l.MaxToolCallsPerTurn),
 		"limits.max_tool_output_bytes":   int64(l.MaxToolOutputBytes),
 		"limits.max_read_bytes":          l.MaxReadBytes,
+		"limits.max_write_bytes":         l.MaxWriteBytes,
 	} {
 		if v <= 0 {
 			errs = append(errs, fmt.Errorf("%s must be positive, got %d", name, v))

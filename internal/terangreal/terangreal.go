@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -43,6 +44,16 @@ type Tool interface {
 	Run(ctx context.Context, args json.RawMessage) (string, error)
 }
 
+// ErrRefused wraps the error of a call a tool refused on its own checks (a
+// path outside its roots, a target it will not replace, content over its
+// cap) before changing anything. The loop logs such a call as refused.
+var ErrRefused = errors.New("refused")
+
+// refuse marks err as a refusal.
+func refuse(err error) error {
+	return fmt.Errorf("%w: %w", ErrRefused, err)
+}
+
 // Previewer is implemented by tools that can show what a call would do
 // before the user confirms it, e.g. a diff for a write.
 type Previewer interface {
@@ -54,6 +65,8 @@ type Env struct {
 	Readable     *Roots
 	Writable     *Roots
 	MaxReadBytes int64
+	// MaxWriteBytes caps what write_file writes and the file it replaces.
+	MaxWriteBytes int64
 }
 
 // Builtins returns every ter'angreal angreal ships, wired to env.
@@ -61,6 +74,7 @@ func Builtins(env Env) []Tool {
 	return []Tool{
 		&ReadFile{Roots: env.Readable, MaxBytes: env.MaxReadBytes},
 		&ListDir{Roots: env.Readable},
+		&WriteFile{Roots: env.Writable, MaxBytes: env.MaxWriteBytes},
 	}
 }
 

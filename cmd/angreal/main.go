@@ -71,7 +71,10 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	defer func() { _ = writable.Close() }()
 
 	tools, err := terangreal.Build(
-		terangreal.Builtins(terangreal.Env{Readable: readable, Writable: writable, MaxReadBytes: settings.Limits.MaxReadBytes}),
+		terangreal.Builtins(terangreal.Env{
+			Readable: readable, Writable: writable,
+			MaxReadBytes: settings.Limits.MaxReadBytes, MaxWriteBytes: settings.Limits.MaxWriteBytes,
+		}),
 		settings.Tools.Enabled, settings.Tools.Permissions)
 	if err != nil {
 		return fmt.Errorf("tools: %w", err)
@@ -297,9 +300,12 @@ type terminalConfirmer struct {
 }
 
 func (c *terminalConfirmer) Confirm(ctx context.Context, tool string, args json.RawMessage, preview string) (bool, error) {
-	_, _ = fmt.Fprintf(c.out, "\n%s wants to run with arguments:\n  %s\n", visible(tool), visible(string(args)))
+	// A tool's preview says what the call would do, in place of the raw
+	// arguments: for a write, a diff rather than the content twice over.
 	if preview != "" {
-		_, _ = fmt.Fprintf(c.out, "%s\n", visible(preview))
+		_, _ = fmt.Fprintf(c.out, "\n%s wants to run:\n%s\n", visible(tool), visible(preview))
+	} else {
+		_, _ = fmt.Fprintf(c.out, "\n%s wants to run with arguments:\n  %s\n", visible(tool), visible(string(args)))
 	}
 	_, _ = fmt.Fprint(c.out, "Allow? [y/N] ")
 	answer, err := c.in.next(ctx)
