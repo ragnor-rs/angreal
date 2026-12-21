@@ -16,7 +16,7 @@ func flock(f *os.File, exclusive bool) error {
 		how = syscall.LOCK_EX
 	}
 	for {
-		err := syscall.Flock(int(f.Fd()), how) //nolint:gosec // G115: a file descriptor fits in an int
+		err := syscall.Flock(int(f.Fd()), how)
 		if !errors.Is(err, syscall.EINTR) {
 			return err
 		}
@@ -24,5 +24,5 @@ func flock(f *os.File, exclusive bool) error {
 }
 
 func funlock(f *os.File) error {
-	return syscall.Flock(int(f.Fd()), syscall.LOCK_UN) //nolint:gosec // G115: a file descriptor fits in an int
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 }

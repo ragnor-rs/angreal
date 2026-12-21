@@ -20,14 +20,15 @@ func memoryCommand(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
 		return usageError{"memory takes list, or forget and an id"}
 	}
+	command, args := args[0], args[1:]
 	env, err := config.ProcessEnv()
 	if err != nil {
 		return err
 	}
 	store := memory.Open(config.MemoryDir(env))
-	switch args[0] {
+	switch command {
 	case "list":
-		rest, err := subcommand("memory list", args[1:], stdout)
+		rest, err := subcommand("memory list", args, stdout)
 		if err != nil {
 			return err
 		}
@@ -36,7 +37,7 @@ func memoryCommand(args []string, stdout io.Writer) error {
 		}
 		return listMemory(store, stdout)
 	case "forget":
-		rest, err := subcommand("memory forget", args[1:], stdout)
+		rest, err := subcommand("memory forget", args, stdout)
 		if err != nil {
 			return err
 		}
@@ -50,7 +51,7 @@ func memoryCommand(args []string, stdout io.Writer) error {
 		_, _ = fmt.Fprintf(stdout, "forgot %s: %s\n", e.ID, indent(visible(e.Text)))
 		return nil
 	default:
-		return usageError{fmt.Sprintf("unknown memory command %q", visible(args[0]))}
+		return usageError{fmt.Sprintf("unknown memory command %q", visible(command))}
 	}
 }
 

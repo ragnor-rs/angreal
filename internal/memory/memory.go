@@ -139,7 +139,7 @@ func (s *Store) Add(e Entry) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
-	f, err := os.OpenFile(s.Path(), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600) //nolint:gosec // the folder comes from angreal's state folder, never from the model
+	f, err := os.OpenFile(s.Path(), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		return Entry{}, fmt.Errorf("memory: %w", err)
 	}
@@ -222,7 +222,7 @@ func (s *Store) rewrite(entries []Entry) (err error) {
 		return err
 	}
 	// The rename is durable only once the folder holding it is synced.
-	d, err := os.Open(s.dir) //nolint:gosec // the memory folder, never from the model
+	d, err := os.Open(s.dir)
 	if err != nil {
 		return err
 	}
@@ -232,7 +232,7 @@ func (s *Store) rewrite(entries []Entry) (err error) {
 
 // load reads every entry. The caller holds the lock.
 func (s *Store) load() ([]Entry, error) {
-	data, err := os.ReadFile(s.Path()) //nolint:gosec // the memory file in angreal's state folder, never from the model
+	data, err := os.ReadFile(s.Path())
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -312,7 +312,7 @@ func (s *Store) writable() error {
 // makeDir creates the memory folder, owner-only, and narrows it and the
 // state folder holding it to owner-only where they exist.
 func (s *Store) makeDir() error {
-	if err := os.MkdirAll(s.dir, 0o700); err != nil { //nolint:gosec // G703: the folder comes from angreal's state folder, never from the model
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("memory: %w", err)
 	}
 	for _, d := range []string{filepath.Dir(s.dir), s.dir} {
@@ -332,7 +332,7 @@ func (s *Store) lock(exclusive, create bool) (func(), error) {
 			return func() {}, nil
 		}
 	}
-	f, err := os.OpenFile(filepath.Join(s.dir, lockFile), os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // the lock file in the memory folder, never from the model
+	f, err := os.OpenFile(filepath.Join(s.dir, lockFile), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("memory: %w", err)
 	}
