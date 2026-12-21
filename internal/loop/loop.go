@@ -162,14 +162,20 @@ func (a *Agent) measure(reply llm.Message, specs []llm.ToolSpec) {
 		a.size = Size{Tokens: u.PromptTokens + u.CompletionTokens}
 		return
 	}
-	n := messageBytes(reply)
+	a.size = Size{Tokens: estimateTokens(messageBytes(reply) + a.historyBytes(specs)), Estimated: true}
+}
+
+// historyBytes is the size in bytes of the conversation and the tool specs
+// sent with it, for an estimate of its tokens.
+func (a *Agent) historyBytes(specs []llm.ToolSpec) int {
+	n := 0
 	for _, m := range a.history {
 		n += messageBytes(m)
 	}
 	for _, t := range specs {
 		n += len(t.Name) + len(t.Description) + len(t.Parameters)
 	}
-	a.size = Size{Tokens: estimateTokens(n), Estimated: true}
+	return n
 }
 
 func messageBytes(m llm.Message) int {

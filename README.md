@@ -55,8 +55,9 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   cannot reach outside them. Folders inside other users' homes, or containing them, are refused.
 - Asks you before any tool marked `confirm` runs, and never runs a tool marked `deny`.
 - Caps steps per turn, tool calls per turn, tool output, file reads, file writes and fetched pages.
-- Warns you when a conversation grows past a token budget, so you can start a fresh one before the
-  model slows down or its server runs out of memory.
+- Warns you when a conversation grows past a token budget, before the model slows down or its server
+  runs out of memory, and offers to replace its older turns with a summary the model writes; nothing
+  is replaced unless you answer yes (see [Long conversations](#long-conversations)).
 - Writes every tool call — run, declined, denied, refused, unknown or over a cap — to an audit log, one
   JSON object per line. If the log cannot be written, the session stops rather than run unlogged.
 - Saves every session as a transcript you can read later: the whole conversation, every tool call
@@ -149,13 +150,16 @@ max_tool_output_bytes = 32768  # at least 256; longer results are cut, and the m
 max_read_bytes = 262144        # longer files are cut, and the model is told (jq refuses them)
 max_write_bytes = 262144       # write_file refuses longer content, and longer files to replace
 max_fetch_bytes = 2097152      # fetch_url reads no more of a page than this, and the model is told
-token_budget = 32768           # conversation size past which you are warned
+token_budget = 32768           # conversation size past which you are warned and offered compaction
 
 [display]
 reasoning = "dimmed"           # or "hidden": a [thinking…] sign instead of the reasoning
 
 [transcripts]
 enabled = true                 # false: no transcript is written (the audit log stays on)
+
+[compaction]
+keep_turns = 4                 # most recent turns kept word for word when older ones are summarised
 [web_search]
 # The root of the SearXNG instance web_search queries. Required when web_search
 # is in tools.enabled; angreal refuses to start without it.
@@ -252,8 +256,30 @@ Every request sends the whole conversation, so it grows with each turn, and a lo
 down, or its server runs out of memory, well before the model's nominal context limit.
 `limits.token_budget` is the size, in tokens, past which angreal warns you: after every reply that
 leaves the conversation past it, angreal prints its size and the budget. angreal never drops or
-shortens earlier messages to stay under it. To start a fresh conversation, press Ctrl-D and start
+shortens earlier messages without your say. To start a fresh conversation, press Ctrl-D and start
 angreal again.
+
+With the warning, angreal offers to compact the conversation: to replace its older turns with a
+summary the model writes. A turn is one of your messages and everything after it up to your next
+one, tool calls and their results included, so a tool call is never parted from its result. The
+system prompt and the most recent turns (`compaction.keep_turns`, 4 by default) are kept word for
+word; only turns older than those are replaced. Compaction runs only if you answer `y` or `yes`;
+any other answer, end of input or Ctrl-C leaves the conversation as it is. When no turn is older
+than the kept ones, angreal says there is nothing to compact and asks nothing.
+
+The summary is written by the same model in a request of its own, with an instruction built into
+angreal and no tools offered, so summarising cannot run a tool. Only the model's answer is used,
+never its reasoning. The summary takes the place of the older turns as a message from the model
+(the `assistant` role), opened by a line saying it is a summary of earlier turns that may restate
+file or web content; it is never added to the system prompt. If the summary fails — a server error,
+Ctrl-C, cut off at `backend.max_tokens`, empty, a request for tools, or not smaller than what it
+would replace — the conversation is left exactly as it was and angreal says why. After a
+compaction angreal says how many turns it replaced and the conversation's size before and after;
+the size after is always an estimate, until the next reply measures it.
+
+Each compaction is written to the audit log (`"event": "compaction"`, with the summary and how many
+messages and turns it replaced) and to the transcript, before the conversation changes. Nothing
+already in either is changed, so the messages a summary replaced can still be read there.
 
 The size is the token count the server reports for the latest request: the prompt it was sent and
 everything the model generated, its reasoning included (angreal asks for it with
@@ -294,8 +320,11 @@ name, the models the server listed at start (`server_models`) and the server's a
 conversation (system prompt, your messages, the model's replies with any tool calls it asked for
 and the model the server says produced them, and each tool result as the model received it), and
 each `"type": "tool_call"` line holds a tool call's arguments and the decision taken on it (`auto`,
-`confirmed`, `declined`, `denied`, `refused`, `unknown`, `over_limit`). Every line has a `time` and
-says which `role` or `tool` it belongs to. Model reasoning is not recorded: it is never part of the
+`confirmed`, `declined`, `denied`, `refused`, `unknown`, `over_limit`). A `"type": "compaction"`
+line (`"role": "angreal"`) records that the oldest `replaced_messages` messages after the system
+prompt, making up `replaced_turns` turns, were replaced by the summary in `content`, sent as a
+message of the role in `summary_role`; the messages it replaced stay in the transcript above it.
+Every line has a `time` and says which `role` or `tool` it belongs to. Model reasoning is not recorded: it is never part of the
 conversation the model is sent.
 
 ```sh
@@ -337,6 +366,7 @@ that. None of this stops you from reading your own transcripts.
 ```sh
 jq . ~/.local/state/angreal/audit.jsonl
 jq 'select(.decision != "auto")' ~/.local/state/angreal/audit.jsonl
+jq 'select(.event == "compaction")' ~/.local/state/angreal/audit.jsonl
 ```
 
 ## Development

@@ -1,6 +1,6 @@
 // Package transcript saves a session as a JSON Lines file, one object per
-// line: a session entry first, then every message of the conversation and
-// every tool call's decision, in the order they happened. A transcript holds
+// line: a session entry first, then every message of the conversation, every
+// tool call's decision and every compaction, in the order they happened. A transcript holds
 // enough to rebuild the conversation, and can be read without angreal.
 //
 // Each session gets a file of its own, readable only by its owner. Entries
@@ -48,9 +48,10 @@ type Writer struct {
 
 // The entry types a transcript holds.
 const (
-	TypeSession  = "session"
-	TypeMessage  = "message"
-	TypeToolCall = "tool_call"
+	TypeSession    = "session"
+	TypeMessage    = "message"
+	TypeToolCall   = "tool_call"
+	TypeCompaction = "compaction"
 )
 
 // RoleAngreal is the role of the session entry: angreal itself, not a
@@ -93,6 +94,22 @@ type toolCallEntry struct {
 	Arguments  json.RawMessage `json:"arguments"`
 	Decision   string          `json:"decision"`
 	Error      string          `json:"error,omitempty"`
+}
+
+// compactionEntry records that the oldest messages after the system prompt
+// were replaced by a summary. The messages it replaced stay in the
+// transcript above it, so both the original and the compacted conversation
+// can be rebuilt: the compacted one is the system prompt, the summary
+// (role SummaryRole, text Content), then every message after the first
+// ReplacedMessages that followed the system prompt.
+type compactionEntry struct {
+	Time             time.Time `json:"time"`
+	Type             string    `json:"type"`
+	Role             string    `json:"role"`
+	ReplacedMessages int       `json:"replaced_messages"`
+	ReplacedTurns    int       `json:"replaced_turns"`
+	SummaryRole      llm.Role  `json:"summary_role"`
+	Content          string    `json:"content"`
 }
 
 // Open starts a new transcript in dir. dir and the folder holding it
@@ -180,6 +197,20 @@ func (w *Writer) ToolCall(call llm.ToolCall, decision string, callErr error) {
 		e.Error = callErr.Error()
 	}
 	_ = w.write(e)
+}
+
+// Compaction records that the replaced messages, the oldest after the system
+// prompt and making up the given number of turns, were replaced by summary,
+// the message the model is sent in their place.
+func (w *Writer) Compaction(replacedMessages, replacedTurns int, summary llm.Message) {
+	if w == nil {
+		return
+	}
+	_ = w.write(compactionEntry{
+		Time: time.Now().UTC(), Type: TypeCompaction, Role: RoleAngreal,
+		ReplacedMessages: replacedMessages, ReplacedTurns: replacedTurns,
+		SummaryRole: summary.Role, Content: summary.Content,
+	})
 }
 
 // Err is the first write that failed. Once one has, nothing more is written.
