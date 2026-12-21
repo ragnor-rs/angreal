@@ -1,7 +1,7 @@
 package main
 
 import (
-	"flag"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -12,56 +12,49 @@ import (
 	"github.com/ragnor-rs/angreal/internal/terangreal"
 )
 
-const memoryUsage = `usage:
-  angreal memory list         show what is remembered
-  angreal memory forget ID    remove the entry with that id
-`
-
 // memoryCommand runs "angreal memory ...": listing and removing remembered
 // notes. It reads no settings and contacts no model server, so it works
-// whatever the settings say and with no server running. It returns the exit
-// status.
-func memoryCommand(args []string, stdout, stderr io.Writer) int {
+// whatever the settings say and with no server running. Errors carry their
+// text made visible, since a note's id or text may be in them.
+func memoryCommand(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
-		_, _ = io.WriteString(stderr, memoryUsage)
-		return 2
+		return usageError{"memory takes list, or forget and an id"}
 	}
 	env, err := config.ProcessEnv()
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "angreal:", err)
-		return 1
+		return err
 	}
 	store := memory.Open(config.MemoryDir(env))
 	switch args[0] {
 	case "list":
-		fs := flag.NewFlagSet("angreal memory list", flag.ContinueOnError)
-		fs.SetOutput(stderr)
-		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
-			_, _ = io.WriteString(stderr, memoryUsage)
-			return 2
-		}
-		return listMemory(store, stdout, stderr)
-	case "forget":
-		fs := flag.NewFlagSet("angreal memory forget", flag.ContinueOnError)
-		fs.SetOutput(stderr)
-		if fs.Parse(args[1:]) != nil || fs.NArg() != 1 {
-			_, _ = io.WriteString(stderr, memoryUsage)
-			return 2
-		}
-		e, err := store.Remove(fs.Arg(0))
+		rest, err := subcommand("memory list", args[1:], stdout)
 		if err != nil {
-			_, _ = fmt.Fprintln(stderr, "angreal:", visible(err.Error()))
-			return 1
+			return err
+		}
+		if len(rest) != 0 {
+			return usageError{"memory list takes no arguments"}
+		}
+		return listMemory(store, stdout)
+	case "forget":
+		rest, err := subcommand("memory forget", args[1:], stdout)
+		if err != nil {
+			return err
+		}
+		if len(rest) != 1 {
+			return usageError{"memory forget takes one id"}
+		}
+		e, err := store.Remove(rest[0])
+		if err != nil {
+			return errors.New(visible(err.Error()))
 		}
 		_, _ = fmt.Fprintf(stdout, "forgot %s: %s\n", e.ID, indent(visible(e.Text)))
-		return 0
+		return nil
 	default:
-		_, _ = io.WriteString(stderr, memoryUsage)
-		return 2
+		return usageError{fmt.Sprintf("unknown memory command %q", visible(args[0]))}
 	}
 }
 
-func listMemory(store *memory.Store, stdout, stderr io.Writer) int {
+func listMemory(store *memory.Store, stdout io.Writer) error {
 	entries, err := store.List()
 	switch {
 	case len(entries) == 0 && err == nil:
@@ -77,10 +70,9 @@ func listMemory(store *memory.Store, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stdout, "\n    %s\n", indent(visible(e.Text)))
 	}
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "angreal: %s; it is left as it is\n", visible(err.Error()))
-		return 1
+		return errors.New(visible(err.Error()) + "; it is left as it is")
 	}
-	return 0
+	return nil
 }
 
 // sourceWords says briefly who an entry's text came from.

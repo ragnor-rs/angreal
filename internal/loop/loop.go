@@ -91,6 +91,17 @@ func (a *Agent) SetSystemPrompt(prompt string) {
 	}
 }
 
+// Load carries on an earlier conversation: its messages join this one after
+// the system prompt, each with the role it was recorded with, and are
+// recorded in the transcript. Nothing in them runs, tool calls included: only
+// a call in a new reply is ever run, and it goes through Tools as it stands.
+// Call it after SetSystemPrompt. The size stays unknown until the next reply.
+func (a *Agent) Load(msgs []llm.Message) {
+	for _, m := range msgs {
+		a.record(m)
+	}
+}
+
 // record adds a message to the conversation and to the transcript, so the
 // transcript holds exactly what the model is sent.
 func (a *Agent) record(m llm.Message) {

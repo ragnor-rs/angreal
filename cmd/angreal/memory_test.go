@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -84,7 +85,7 @@ func (h home) session(t *testing.T, url, extra string, input ...string) string {
 	}
 	t.Chdir(t.TempDir())
 	var out strings.Builder
-	if err := run(strings.NewReader(strings.Join(input, "\n")+"\n"), &out); err != nil {
+	if err := run(nil, strings.NewReader(strings.Join(input, "\n")+"\n"), &out); err != nil {
 		t.Fatal(err)
 	}
 	return out.String()
@@ -206,12 +207,20 @@ func TestADamagedMemoryFileIsToldAndTheSessionGoesOn(t *testing.T) {
 	}
 }
 
-// memoryCmd runs "angreal memory ..." and returns its exit status and
-// what it printed.
+// memoryCmd runs "angreal memory ..." and returns the exit status main
+// would give it, what it printed, and its error's text.
 func memoryCmd(args ...string) (int, string, string) {
-	var stdout, stderr strings.Builder
-	code := memoryCommand(args, &stdout, &stderr)
-	return code, stdout.String(), stderr.String()
+	var stdout strings.Builder
+	err := run(append([]string{"memory"}, args...), strings.NewReader(""), &stdout)
+	var bad usageError
+	switch {
+	case err == nil:
+		return 0, stdout.String(), ""
+	case errors.As(err, &bad):
+		return 2, stdout.String(), err.Error()
+	default:
+		return 1, stdout.String(), err.Error()
+	}
 }
 
 func TestListingNeedsNoServerAndShowsEscapesVisibly(t *testing.T) {

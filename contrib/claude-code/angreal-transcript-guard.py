@@ -16,6 +16,9 @@ is not covered at all, so this hook refuses:
   ~, braces, globs, relative to the working folder), is a path inside
   angreal's state folder or a folder below the home folder that holds it;
 - a shell command run from inside angreal's state folder;
+- a shell command that runs `angreal sessions` or `angreal resume`, which
+  print text from transcripts: the first message of each session, and the
+  notices of the one resumed; or `angreal memory`, which prints notes;
 - a Read, Grep, Glob or NotebookEdit call whose path is inside the transcript
   or memory folder, or whose search root holds either.
 
@@ -91,6 +94,27 @@ def named_in_text(text):
     return None
 
 
+# angreal run as `angreal sessions`, `angreal resume` or `angreal memory`: by any path, at the
+# start of a command or after a shell separator, behind variable assignments
+# and the wrappers that run the next word (env, time, nohup, a shell's -c and
+# the like) with their options; or `go run` of any package with sessions,
+# resume or memory after it, since the package may be angreal's under any path.
+RUNS_ANGREAL = re.compile(
+    r"(?:^|[;&|(\n])\s*"
+    r"(?:(?:[a-z_][a-z0-9_]*=\S*|env|time|nohup|exec|command|nice|sudo|xargs|(?:ba|z)?sh|-\S+|\d+)\s+)*"
+    r"(?:\S*/)?angreal/?\s+(?:sessions|resume|memory)\b"
+    r"|\bgo\s+run\s+(?:-\S+\s+)*\S+\s+(?:sessions|resume|memory)\b"
+)
+
+
+def runs_angreal_on_transcripts(text):
+    """The reason text runs an angreal command that prints transcript text,
+    or None."""
+    if RUNS_ANGREAL.search(normalise(text)):
+        return "it runs angreal sessions, angreal resume or angreal memory, which print text from transcripts or memory"
+    return None
+
+
 MAX_EXPANSIONS = 1000
 
 
@@ -142,7 +166,7 @@ def refusal_for_bash(tool_input, cwd):
         return "the command could not be read"
     if cwd and any(within(cwd, d) for d in state_dirs()):
         return "it runs inside angreal's state folder"
-    reason = named_in_text(command)
+    reason = named_in_text(command) or runs_angreal_on_transcripts(command)
     if reason:
         return reason
     for path in shell_paths(command, cwd or os.getcwd()):

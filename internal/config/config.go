@@ -364,7 +364,7 @@ func (s *Settings) resolvePaths(env Env) error {
 			return fmt.Errorf("paths.writable: %w", err)
 		}
 	}
-	s.TranscriptDir = filepath.Join(StateDir(env), "transcripts")
+	s.TranscriptDir = TranscriptDir(env)
 	s.MemoryDir = MemoryDir(env)
 	if s.SystemPromptFile != "" {
 		if s.SystemPromptFile, err = resolve(s.SystemPromptFile, env); err != nil {
@@ -392,7 +392,14 @@ func StateDir(env Env) string {
 	return filepath.Join(state, "angreal")
 }
 
-// MemoryDir is the folder remembered notes are kept in, inside StateDir.
+// TranscriptDir is where session transcripts go, so they can be listed
+// without reading the settings file.
+func TranscriptDir(env Env) string {
+	return filepath.Join(StateDir(env), "transcripts")
+}
+
+// MemoryDir is the folder remembered notes are kept in, inside StateDir, so
+// they can be listed and removed without reading the settings file.
 func MemoryDir(env Env) string {
 	return filepath.Join(StateDir(env), "memory")
 }

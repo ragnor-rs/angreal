@@ -93,13 +93,13 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 Go module `github.com/ragnor-rs/angreal`, laid out per the official Go guidance. Build, test and lint commands are in the README.
 
 ```
-cmd/angreal/          the binary: settings, wiring, terminal REPL, confirm prompt
+cmd/angreal/          the binary: settings, wiring, terminal REPL, confirm prompt, session list and resume
 internal/llm/         conversation types and the Backend interface
 internal/llm/openai/  OpenAI-compatible /chat/completions client (streamed, tool calling)
 internal/config/      settings file: defaults, strict decoding, validation
 internal/terangreal/  Tool interface, registry, os.Root-confined roots, the tools
 internal/audit/       JSON Lines audit log
-internal/transcript/  JSON Lines session transcript: every message and tool decision
+internal/transcript/  JSON Lines session transcript: every message and tool decision, written and read back
 internal/memory/      notes kept across sessions: owner-only JSON Lines store, keyword search
 internal/loop/        the agent loop: permissions, caps, results back to the model
 contrib/claude-code/  the Claude Code hook and settings that keep transcripts and memory from Claude Code
