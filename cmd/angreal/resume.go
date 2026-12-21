@@ -6,6 +6,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/ragnor-rs/angreal/internal/config"
 	"github.com/ragnor-rs/angreal/internal/transcript"
@@ -18,29 +19,29 @@ import (
 func loadResumed(env config.Env, dir, arg string) (*transcript.Session, error) {
 	path, err := transcript.Resolve(dir, arg)
 	if err != nil {
-		return nil, errors.New(visible(fmt.Sprintf("cannot resume %q: %v", arg, err)))
+		return nil, errors.New(oneLine(fmt.Sprintf("cannot resume %q: %v", arg, err)))
 	}
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(env.Dir, path)
 	}
 	s, err := transcript.Load(path)
 	if err != nil {
-		return nil, errors.New(visible(fmt.Sprintf("cannot resume %s: %s", path, loadFailure(err))))
+		return nil, errors.New(oneLine(fmt.Sprintf("cannot resume %s: %s", path, loadFailure(err))))
 	}
 	return s, nil
 }
 
 // resumeNotices tells the person, before the first prompt, what was carried
-// over from the transcript and what was not. current is the model the
-// session now runs on: the settings' model, or else empty, with served the
-// models the server lists. Everything taken from the transcript is made
-// visible.
+// over from the transcript and what was not. served is the models the server
+// lists, which say what answers where the settings name no model. Each notice
+// is one line, everything taken from the transcript made visible, so saved
+// text cannot print a line that reads as a notice of angreal's.
 func resumeNotices(w io.Writer, s *transcript.Session, settings *config.Settings, served []string) {
 	say := func(format string, a ...any) {
-		_, _ = fmt.Fprintf(w, "[%s]\n", visible(fmt.Sprintf(format, a...)))
+		_, _ = fmt.Fprintf(w, "[%s]\n", oneLine(fmt.Sprintf(format, a...)))
 	}
 	if p := s.Problem; p != nil {
-		say("%s line %d is damaged (%s): loaded only the entries before it; %d %s from there on not loaded",
+		say("%s line %d is damaged (%s): loaded only the entries before it; %d %s not loaded from there on",
 			s.Path, p.Line, p.Reason, p.Skipped, plural(p.Skipped, "line was", "lines were"))
 	}
 	say("resuming %s: loaded %d %s", s.Path, len(s.Messages)-s.Unanswered, plural(len(s.Messages)-s.Unanswered, "message", "messages"))
@@ -48,12 +49,20 @@ func resumeNotices(w io.Writer, s *transcript.Session, settings *config.Settings
 		say("%d tool %s in it %s no recorded result: none was run again, and the model is told so",
 			s.Unanswered, plural(s.Unanswered, "call", "calls"), plural(s.Unanswered, "has", "have"))
 	}
-	if recorded := s.RecordedModel(); recorded != "" {
+	if recorded := s.RecordedModels(); len(recorded) > 0 {
 		switch {
-		case settings.Model != "" && settings.Model != recorded:
-			say("the transcript was recorded with %s; the settings now name %s: continuing with %s", recorded, settings.Model, settings.Model)
-		case settings.Model == "" && len(served) > 0 && !slices.Contains(served, recorded):
-			say("the transcript was recorded with %s; the server now has %v loaded: continuing with it", recorded, served)
+		case settings.Model != "":
+			if !slices.Contains(recorded, settings.Model) {
+				say("the transcript was recorded with %s; the settings now name %s: continuing with %s", s.RecordedModel(), settings.Model, settings.Model)
+			}
+		case len(served) != 1 || !slices.Contains(recorded, served[0]):
+			// Only a server listing one model, one the transcript names,
+			// shows the same model answers now.
+			now := "lists no models"
+			if len(served) > 0 {
+				now = "lists " + strings.Join(served, ", ")
+			}
+			say("the transcript was recorded with %s; the settings name no model and the server %s: continuing with whichever model the server has loaded", s.RecordedModel(), now)
 		}
 	}
 	if s.SystemPrompt != settings.SystemPrompt {

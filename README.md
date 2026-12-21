@@ -348,7 +348,8 @@ that. None of this stops you from reading your own transcripts.
 gives the session's id (its transcript's file name without `.jsonl`), when it started in local
 time, the model it ran on, the opening of its first message and how many messages it holds. A file
 in the folder that is not a readable angreal transcript is listed as `unreadable`, with the reason,
-and a transcript with a damaged entry is marked `damaged at line N`. Listing needs neither the
+and a transcript with a damaged entry is marked `damaged at line N`. A transcript whose file name
+does not end in `.jsonl` is shown with the command that resumes it by its location. Listing needs neither the
 settings file nor the model server.
 
 `angreal resume ID` carries on a session, named by its id from the list. `angreal resume PATH`
@@ -367,7 +368,8 @@ and also:
   the settings do not enable is refused, even if the model used it earlier. If the transcript's
   system prompt differs, angreal says which one is in force.
 - **A different model is told.** If the transcript was recorded with another model than the
-  settings name, angreal says so and carries on with the settings' model.
+  settings name, angreal says so and carries on with the settings' model. With no model in the
+  settings, it says so unless the server lists just the one model the transcript was recorded with.
 - **A damaged transcript is told.** If an entry is damaged or cut off, angreal names its line and
   loads only the entries before it. An id or location that does not exist, cannot be read, or is
   not an angreal transcript is refused with a message saying which, and no session starts.

@@ -37,7 +37,7 @@ func TestSessionsListsEachWithIDStartModelAndOpeningNewestFirst(t *testing.T) {
 	out := listed(t)
 	id := func(p string) string { return strings.TrimSuffix(filepath.Base(p), ".jsonl") }
 	wantNewer := "  " + id(newer) + "  2026-12-20 10:15  qwen4  “the newer question, which runs on for longer than sixty char…”  2 messages\n"
-	wantOlder := "  " + id(older) + "  2026-12-20 09:15  qwen4  “the older question”  1 messages\n"
+	wantOlder := "  " + id(older) + "  2026-12-20 09:15  qwen4  “the older question”  1 message\n"
 	if !strings.Contains(out, wantNewer) || !strings.Contains(out, wantOlder) {
 		t.Fatalf("list:\n%s\nwant lines:\n%s%s", out, wantNewer, wantOlder)
 	}
@@ -64,7 +64,7 @@ func TestSessionsShowsTranscriptTextVisibly(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := listed(t)
-	if strings.ContainsAny(out, "\x1b\x07‮") {
+	if strings.ContainsAny(out, "\x1b\x07\u202e") {
 		t.Fatalf("raw control characters reached the terminal: %q", out)
 	}
 	if !strings.Contains(out, `“hi\x1b[2J\u202ethere\nnext”`) || !strings.Contains(out, `evil\x1b]0;title\x07  unreadable`) {
@@ -79,5 +79,17 @@ func TestSessionsWithNoneSaysWhereItLooked(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Error("listing created the transcript folder")
+	}
+}
+
+func TestATranscriptWithoutTheSuffixIsListedWithItsLocation(t *testing.T) {
+	dir := homes(t, "http://127.0.0.1:1/v1", "")
+	path := saved(t, dir, transcript.Header{Model: "m"}, llm.Message{Role: llm.RoleUser, Content: "renamed"})
+	bare := strings.TrimSuffix(path, ".jsonl")
+	if err := os.Rename(path, bare); err != nil {
+		t.Fatal(err)
+	}
+	if out := listed(t); !strings.Contains(out, "resume by location: angreal resume "+bare+"\n") {
+		t.Errorf("the list gives an id resume cannot find:\n%s", out)
 	}
 }

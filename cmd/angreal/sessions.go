@@ -81,9 +81,14 @@ func sessionLine(s transcript.Summary) string {
 	if s.Opening != "" {
 		opening = "“" + oneLine(cut(s.Opening, 60)) + "”"
 	}
-	line := fmt.Sprintf("  %s  %s  %s  %s  %d messages", id, s.Started.Local().Format("2006-01-02 15:04"), oneLine(model), opening, s.Messages)
+	line := fmt.Sprintf("  %s  %s  %s  %s  %d %s", id, s.Started.Local().Format("2006-01-02 15:04"), oneLine(model), opening,
+		s.Messages, plural(s.Messages, "message", "messages"))
 	if s.Problem != nil {
 		line += fmt.Sprintf("  damaged at line %d: %s", s.Problem.Line, oneLine(s.Problem.Reason))
+	}
+	if !strings.HasSuffix(s.Path, ".jsonl") {
+		// Resume takes an id as a .jsonl file's name: this one only by its location.
+		line += "  resume by location: angreal resume " + oneLine(s.Path)
 	}
 	return line + "\n"
 }

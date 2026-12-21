@@ -92,11 +92,16 @@ def named_in_text(text):
     return None
 
 
-# angreal run as `angreal sessions` or `angreal resume`, by any path or through
-# `go run`, at the start of a command or after a shell separator, with
-# variable assignments before it.
+# angreal run as `angreal sessions` or `angreal resume`: by any path, at the
+# start of a command or after a shell separator, behind variable assignments
+# and the wrappers that run the next word (env, time, nohup, a shell's -c and
+# the like) with their options; or `go run` of any package with sessions or
+# resume after it, since the package may be angreal's under any path.
 RUNS_ANGREAL = re.compile(
-    r"(?:^|[;&|(\n]|\bgo\s+run)\s*(?:[a-z_][a-z0-9_]*=\S*\s+)*(?:\S*/)?angreal\s+(?:sessions|resume)\b"
+    r"(?:^|[;&|(\n])\s*"
+    r"(?:(?:[a-z_][a-z0-9_]*=\S*|env|time|nohup|exec|command|nice|sudo|xargs|(?:ba|z)?sh|-\S+|\d+)\s+)*"
+    r"(?:\S*/)?angreal/?\s+(?:sessions|resume)\b"
+    r"|\bgo\s+run\s+(?:-\S+\s+)*\S+\s+(?:sessions|resume)\b"
 )
 
 

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -57,18 +58,24 @@ type Problem struct {
 	Skipped int
 }
 
-// RecordedModel is the model the transcript says ran: the one the settings
-// named, else the one the last reply named, else what the server listed.
-func (s *Session) RecordedModel() string {
+// RecordedModels is what the transcript says the session ran on: the model
+// the settings named, else the one the last reply named, else every model the
+// server listed at the start, any of which may have answered.
+func (s *Session) RecordedModels() []string {
 	if s.Header.Model != "" {
-		return s.Header.Model
+		return []string{s.Header.Model}
 	}
 	for i := len(s.Messages) - 1; i >= 0; i-- {
 		if m := s.Messages[i]; m.Role == llm.RoleAssistant && m.Model != "" {
-			return m.Model
+			return []string{m.Model}
 		}
 	}
-	return strings.Join(s.Header.ServerModels, ", ")
+	return s.Header.ServerModels
+}
+
+// RecordedModel is RecordedModels written as one name.
+func (s *Session) RecordedModel() string {
+	return strings.Join(s.RecordedModels(), ", ")
 }
 
 // Opening is the first user message, or "" where there is none.
@@ -207,15 +214,12 @@ func (b *builder) add(raw []byte) string {
 	case llm.RoleAssistant:
 		b.answerOpen()
 		m.Truncated, m.Model = e.Truncated, e.Model
-		seen := map[string]bool{}
+		// A call is kept as the server sent it: an empty name, or an id a
+		// reply repeats, is what the loop answered and recorded at the time.
 		for _, c := range e.ToolCalls {
-			if c.ID == "" || c.Name == "" {
-				return "a tool call with no id or no name"
+			if c.ID == "" {
+				return "a tool call with no id"
 			}
-			if seen[c.ID] {
-				return fmt.Sprintf("tool call id %q used twice in one reply", c.ID)
-			}
-			seen[c.ID] = true
 			m.ToolCalls = append(m.ToolCalls, llm.ToolCall{ID: c.ID, Name: c.Name, Arguments: object(c.Arguments)})
 		}
 		b.open = m.ToolCalls
@@ -223,16 +227,13 @@ func (b *builder) add(raw []byte) string {
 		if e.ToolCallID == "" {
 			return "a tool result with no tool_call_id"
 		}
-		i := -1
-		for j, c := range b.open {
-			if c.ID == e.ToolCallID {
-				i = j
-			}
-		}
+		// The first call still awaiting a result under this id, so a
+		// repeated id is answered once per call, in order.
+		i := slices.IndexFunc(b.open, func(c llm.ToolCall) bool { return c.ID == e.ToolCallID })
 		if i < 0 {
 			return fmt.Sprintf("a tool result for call %q, which no reply before it awaits", e.ToolCallID)
 		}
-		b.open = append(b.open[:i:i], b.open[i+1:]...)
+		b.open = slices.Delete(slices.Clone(b.open), i, i+1)
 		m.ToolName, m.ToolCallID = e.Tool, e.ToolCallID
 	default:
 		return fmt.Sprintf("a message with unknown role %q", e.Role)

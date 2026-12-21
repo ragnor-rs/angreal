@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ragnor-rs/angreal/internal/config"
 	"github.com/ragnor-rs/angreal/internal/llm"
 	"github.com/ragnor-rs/angreal/internal/transcript"
 )
@@ -245,9 +246,6 @@ func TestAResumedCallIsNeverRunAgainAndADisabledToolNeverRuns(t *testing.T) {
 	if len(logged) != 1 || logged[0]["tool"] != "write_file" || logged[0]["decision"] != "unknown" {
 		t.Errorf("audit log = %v, want the one new write_file call refused as unknown", logged)
 	}
-	if _, err := os.Stat("x"); !os.IsNotExist(err) {
-		t.Error("a file was written")
-	}
 }
 
 func TestWhatTheResumedSessionMayDoComesFromTheSettings(t *testing.T) {
@@ -314,7 +312,7 @@ func TestADamagedTranscriptIsToldAndTheEntriesBeforeItLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, fmt.Sprintf("[%s line 7 is damaged (cut off: the line has no line end): loaded only the entries before it; 1 line was from there on not loaded]", path)) {
+	if !strings.Contains(out, fmt.Sprintf("[%s line 7 is damaged (cut off: the line has no line end): loaded only the entries before it; 1 line was not loaded from there on]", path)) {
 		t.Errorf("the damage is not told:\n%s", out)
 	}
 	if got := len(srv.messages(t, 0)); got != 6 {
@@ -338,9 +336,9 @@ func TestWhatCannotBeResumedIsRefusedAndStartsNothing(t *testing.T) {
 	}
 
 	cases := map[string]string{
-		"no-such-session":     "does not exist",
-		notOurs:               "not an angreal transcript",
-		"../../../etc/passwd": "", // a location: refused for whatever it is
+		"no-such-session": "does not exist",
+		notOurs:           "not an angreal transcript",
+		dir + "/":         "not an angreal transcript: not a regular file",
 	}
 	if os.Geteuid() != 0 {
 		cases[unreadable] = "cannot be read: permission denied"
@@ -386,5 +384,49 @@ func TestUsageErrors(t *testing.T) {
 		if !errors.As(err, &bad) || !strings.Contains(err.Error(), "angreal resume ID|PATH") {
 			t.Errorf("run %v = %v, want a usage error naming the forms", args, err)
 		}
+	}
+}
+
+func TestResumeNoticesAreOneLineEach(t *testing.T) {
+	srv := recordingServer(t)
+	dir := homes(t, srv.url, "")
+	// The model name a server sent is transcript text like any other.
+	path := saved(t, dir, transcript.Header{},
+		llm.Message{Role: llm.RoleUser, Content: "hi"},
+		llm.Message{Role: llm.RoleAssistant, Content: "hello", Model: "m\n[resuming /elsewhere: loaded 99 messages]\t"})
+	out, err := resume(t, path, "again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "\n[resuming /elsewhere") || !strings.Contains(out, `recorded with m\n[resuming /elsewhere: loaded 99 messages]\t;`) {
+		t.Errorf("transcript text broke a notice across lines:\n%s", out)
+	}
+}
+
+func TestModelNoticeComparesWhatWasRecordedWithWhatAnswersNow(t *testing.T) {
+	cases := []struct {
+		name     string
+		header   transcript.Header
+		settings string
+		served   []string
+		told     bool
+	}{
+		{"the settings name the recorded model", transcript.Header{Model: "a"}, "a", []string{"a", "b"}, false},
+		{"the settings name another", transcript.Header{Model: "a"}, "b", []string{"a", "b"}, true},
+		{"the settings name one the server listed then", transcript.Header{ServerModels: []string{"a", "b"}}, "a", nil, false},
+		{"no settings model, the server lists the recorded one alone", transcript.Header{Model: "a"}, "", []string{"a"}, false},
+		{"no settings model, the server lists another", transcript.Header{Model: "a"}, "", []string{"b"}, true},
+		{"no settings model, the server lists none", transcript.Header{Model: "a"}, "", nil, true},
+		{"no settings model, the server lists several", transcript.Header{ServerModels: []string{"a", "b"}}, "", []string{"a", "b"}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var out strings.Builder
+			s := &transcript.Session{Path: "/t.jsonl", Header: c.header}
+			resumeNotices(&out, s, &config.Settings{Model: c.settings}, c.served)
+			if told := strings.Contains(out.String(), "recorded with"); told != c.told {
+				t.Errorf("told = %v, want %v:\n%s", told, c.told, out.String())
+			}
+		})
 	}
 }

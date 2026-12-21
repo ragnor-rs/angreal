@@ -89,6 +89,15 @@ class Guard(unittest.TestCase):
             "XDG_CONFIG_HOME=/tmp/c angreal sessions",
             "'angreal' \"resume\" x",
             "true; Angreal Sessions",
+            "env angreal sessions",
+            "env -i HOME=/x angreal sessions",
+            "time angreal resume x",
+            "nohup ./angreal sessions &",
+            "nice -n 10 angreal sessions",
+            "sh -c 'angreal sessions'",
+            "go run ./cmd/angreal/ sessions",
+            "go run . resume x",
+            "go run -race ./cmd/angreal sessions",
         ]:
             with self.subTest(command=command):
                 self.assertRefused("Bash", {"command": command})

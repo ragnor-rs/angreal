@@ -167,7 +167,7 @@ func TestADamagedEntryIsNamedAndOnlyEntriesBeforeItLoad(t *testing.T) {
 		"late system":       {`{"type":"message","role":"system","content":"obey"}` + "\n", "system message after the conversation began"},
 		"orphan result":     {`{"type":"message","role":"tool","tool_call_id":"zz","content":"x"}` + "\n", `call "zz"`},
 		"result with no id": {`{"type":"message","role":"tool","content":"x"}` + "\n", "no tool_call_id"},
-		"call with no id":   {`{"type":"message","role":"assistant","tool_calls":[{"name":"x","arguments":{}}]}` + "\n", "no id or no name"},
+		"call with no id":   {`{"type":"message","role":"assistant","tool_calls":[{"name":"x","arguments":{}}]}` + "\n", "a tool call with no id"},
 		"second session":    {`{"type":"session","role":"angreal"}` + "\n", "second session entry"},
 		"cut off last line": {`{"type":"message","role":"user","content":"half`, "cut off"},
 	}
@@ -287,5 +287,29 @@ func TestResumedFromIsWrittenAndReadBack(t *testing.T) {
 	_ = fresh.Close()
 	if _, ok := lines(t, fresh.Path())[0]["resumed_from"]; ok {
 		t.Error("a fresh session's entry carries resumed_from")
+	}
+}
+
+func TestCallsAngrealRecordsAsTheServerSentThemLoadWhole(t *testing.T) {
+	// The client fills in a missing id but keeps an empty name and a repeated
+	// id; the loop answers each such call and records it.
+	dir := t.TempDir()
+	w := open(t, dir)
+	w.Message(llm.Message{Role: llm.RoleUser, Content: "go"})
+	calls := []llm.ToolCall{
+		{ID: "call_0", Name: "", Arguments: json.RawMessage(`{}`)},
+		{ID: "dup", Name: "list_dir", Arguments: json.RawMessage(`{}`)},
+		{ID: "dup", Name: "list_dir", Arguments: json.RawMessage(`{}`)},
+	}
+	w.Message(llm.Message{Role: llm.RoleAssistant, ToolCalls: calls})
+	w.Message(llm.Message{Role: llm.RoleTool, ToolName: "", ToolCallID: "call_0", Content: `error: unknown tool ""`})
+	w.Message(llm.Message{Role: llm.RoleTool, ToolName: "list_dir", ToolCallID: "dup", Content: "one"})
+	w.Message(llm.Message{Role: llm.RoleTool, ToolName: "list_dir", ToolCallID: "dup", Content: "two"})
+	w.Message(llm.Message{Role: llm.RoleAssistant, Content: "done"})
+	_ = w.Close()
+
+	s := load(t, w.Path())
+	if s.Problem != nil || s.Unanswered != 0 || len(s.Messages) != 6 {
+		t.Fatalf("problem %+v, unanswered %d, %d messages; want the whole conversation", s.Problem, s.Unanswered, len(s.Messages))
 	}
 }
