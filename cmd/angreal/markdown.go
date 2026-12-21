@@ -314,10 +314,7 @@ func quotePrefix(s string) (rest, bar string, ok bool) {
 	if n > 3 || n >= len(s) || s[n] != '>' {
 		return "", "", false
 	}
-	rest = s[n+1:]
-	if strings.HasPrefix(rest, " ") {
-		rest = rest[1:]
-	}
+	rest = strings.TrimPrefix(s[n+1:], " ")
 	return rest, s[:n] + "│ ", true
 }
 
