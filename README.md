@@ -160,6 +160,7 @@ enabled = true                 # false: no transcript is written (the audit log 
 
 [compaction]
 keep_turns = 4                 # most recent turns kept word for word when older ones are summarised
+
 [web_search]
 # The root of the SearXNG instance web_search queries. Required when web_search
 # is in tools.enabled; angreal refuses to start without it.
@@ -277,9 +278,15 @@ would replace — the conversation is left exactly as it was and angreal says wh
 compaction angreal says how many turns it replaced and the conversation's size before and after;
 the size after is always an estimate, until the next reply measures it.
 
-Each compaction is written to the audit log (`"event": "compaction"`, with the summary and how many
-messages and turns it replaced) and to the transcript, before the conversation changes. Nothing
-already in either is changed, so the messages a summary replaced can still be read there.
+Each compaction is written to the audit log (`"event": "compaction"`, `"decision": "confirmed"` for
+your yes, with the summary and how many messages and turns it replaced) and to the transcript,
+before the conversation changes. Nothing already in either is changed. The messages a summary
+replaced stay in the transcript, the only place they are kept: the audit log holds tool calls and
+compactions, not the conversation. With transcripts turned off, a compaction leaves no copy of the
+turns it replaced.
+
+A later compaction summarises the earlier summary along with the turns after it, so its count of
+turns includes the ones the earlier summary stood for.
 
 The size is the token count the server reports for the latest request: the prompt it was sent and
 everything the model generated, its reasoning included (angreal asks for it with
@@ -323,7 +330,9 @@ each `"type": "tool_call"` line holds a tool call's arguments and the decision t
 `confirmed`, `declined`, `denied`, `refused`, `unknown`, `over_limit`). A `"type": "compaction"`
 line (`"role": "angreal"`) records that the oldest `replaced_messages` messages after the system
 prompt, making up `replaced_turns` turns, were replaced by the summary in `content`, sent as a
-message of the role in `summary_role`; the messages it replaced stay in the transcript above it.
+message of the role in `summary_role`. The count is of the conversation as it stood then, so after
+an earlier compaction it starts with that compaction's summary. The messages it replaced stay in
+the transcript above it.
 Every line has a `time` and says which `role` or `tool` it belongs to. Model reasoning is not recorded: it is never part of the
 conversation the model is sent.
 

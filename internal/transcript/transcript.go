@@ -99,9 +99,11 @@ type toolCallEntry struct {
 // compactionEntry records that the oldest messages after the system prompt
 // were replaced by a summary. The messages it replaced stay in the
 // transcript above it, so both the original and the compacted conversation
-// can be rebuilt: the compacted one is the system prompt, the summary
-// (role SummaryRole, text Content), then every message after the first
-// ReplacedMessages that followed the system prompt.
+// can be rebuilt. The compacted one is rebuilt by applying each compaction
+// in order to the conversation as rebuilt up to it: the system prompt, the
+// summary (role SummaryRole, text Content), then every message after the
+// first ReplacedMessages that followed the system prompt. After an earlier
+// compaction, those first messages begin with that compaction's summary.
 type compactionEntry struct {
 	Time             time.Time `json:"time"`
 	Type             string    `json:"type"`

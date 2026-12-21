@@ -278,10 +278,16 @@ func offerCompaction(in *lineReader, out io.Writer, agent *loop.Agent, printer *
 	}
 	_, _ = fmt.Fprintf(out, "Replace the %s before the last %d with a summary the model writes? [y/N] ", loop.Turns(older, "older"), keep)
 	askCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	yes, _ := ask(askCtx, in, out)
+	yes, answer, _ := ask(askCtx, in, out)
 	stop()
 	if !yes {
-		_, _ = fmt.Fprintln(out, "[not compacted: the conversation is unchanged]")
+		// A line typed ahead of the question is taken as its answer; say
+		// which, so a message meant for the model can be typed again.
+		if answer != "" {
+			_, _ = fmt.Fprintf(out, "[not compacted: %q was taken as the answer, and is not yes; the conversation is unchanged]\n", visible(answer))
+		} else {
+			_, _ = fmt.Fprintln(out, "[not compacted: the conversation is unchanged]")
+		}
 		return nil
 	}
 
@@ -443,27 +449,30 @@ func (c *terminalConfirmer) Confirm(ctx context.Context, tool string, args json.
 		_, _ = fmt.Fprintf(c.out, "\n%s wants to run with arguments:\n  %s\n", visible(tool), visible(string(args)))
 	}
 	_, _ = fmt.Fprint(c.out, "Allow? [y/N] ")
-	return ask(ctx, c.in, c.out)
+	yes, _, err := ask(ctx, c.in, c.out)
+	return yes, err
 }
 
-// ask reads the answer to a yes-or-no question already printed. Only "y" or
-// "yes" is a yes; anything else, end of input included, is a no, and a
-// cancelled ctx stops the question with its error.
-func ask(ctx context.Context, in *lineReader, out io.Writer) (bool, error) {
-	answer, err := in.next(ctx)
+// ask reads the answer to a yes-or-no question already printed, and returns
+// it trimmed beside the verdict. Only "y" or "yes" is a yes; anything else,
+// end of input included, is a no, and a cancelled ctx stops the question with
+// its error.
+func ask(ctx context.Context, in *lineReader, out io.Writer) (bool, string, error) {
+	line, err := in.next(ctx)
+	answer := strings.TrimSpace(line)
 	if errors.Is(err, io.EOF) {
-		// End of input is not a yes.
+		// End of input is not a yes, even after a "y" with no newline.
 		_, _ = fmt.Fprintln(out)
-		return false, nil
+		return false, answer, nil
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(out)
-		return false, err
+		return false, "", err
 	}
-	switch strings.ToLower(strings.TrimSpace(answer)) {
+	switch strings.ToLower(answer) {
 	case "y", "yes":
-		return true, nil
+		return true, answer, nil
 	default:
-		return false, nil
+		return false, answer, nil
 	}
 }

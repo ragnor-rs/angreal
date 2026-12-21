@@ -65,6 +65,9 @@ type Agent struct {
 	size    Size
 	// turns counts Turn calls, and sizeTurn is the one size was taken in.
 	turns, sizeTurn int
+	// summarised is how many turns the summary a compaction left after the
+	// system prompt stands for; 0 when there is none.
+	summarised int
 }
 
 // Size is how many tokens the conversation takes: the latest request's
@@ -85,7 +88,7 @@ func (a *Agent) Size() (Size, bool) {
 
 // SetSystemPrompt starts the conversation over with the given system prompt.
 func (a *Agent) SetSystemPrompt(prompt string) {
-	a.history, a.size = nil, Size{}
+	a.history, a.size, a.summarised = nil, Size{}, 0
 	if prompt != "" {
 		a.record(llm.Message{Role: llm.RoleSystem, Content: prompt})
 	}
