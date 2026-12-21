@@ -29,7 +29,7 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 - **Loop:** send conversation and tool schemas to the model, execute requested tool calls (after permission checks), return results, repeat until a final answer or the step limit.
 - **Backend:** an OpenAI-compatible `/v1/chat/completions` client with tool calling. The primary target is `mlx_lm.server` (see "Model backend" below). It sits behind a small interface: base URL, model, and sampling params come from the settings, so Ollama (`/v1` endpoint) or other servers work without code changes.
 - **Ter'angreal:** each tool is self-contained: name, description, JSON schema, implementation, and default permission level.
-- **Settings:** one TOML file (`angreal/settings.toml` in the XDG config home) selecting backend, model, sampling, reasoning effort and display, the minimum macOS GPU memory cap to warn below, system prompt (inline, or read once at start from a file `system_prompt_file` names), enabled tools, allowed paths, the SearXNG address `web_search` queries, limits (including the conversation token budget), and whether sessions are saved as transcripts (on by default, in `angreal/transcripts` in the XDG state home). Absent file → built-in defaults (local mlx_lm.server, read-only tools over the startup directory). Decoded strictly: unknown keys are an error.
+- **Settings:** one TOML file (`angreal/settings.toml` in the XDG config home) selecting backend, model, sampling, reasoning effort and display, the minimum macOS GPU memory cap to warn below, system prompt (inline, or read once at start from a file `system_prompt_file` names), enabled tools, allowed paths, the SearXNG address `web_search` queries, limits (including the conversation token budget), whether sessions are saved as transcripts (on by default, in `angreal/transcripts` in the XDG state home), and whether memory is on (off by default; when on it adds the `remember` and `recall` tools, with notes in `angreal/memory` in the XDG state home, one memory shared across start folders). Absent file → built-in defaults (local mlx_lm.server, read-only tools over the startup directory). Decoded strictly: unknown keys are an error.
 
 ## Initial ter'angreal
 
@@ -42,6 +42,8 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 | `write_file` | Create/overwrite a file; show diff first | **confirm**, within writable roots only |
 | `web_search` | Query a search provider | auto (configurable) |
 | `fetch_url` | Fetch a page, convert to text (size-capped) | auto (configurable) |
+| `remember` | Save a short note to memory, with its source; never removes one | **confirm**; exists only with `[memory] enabled` |
+| `recall` | Return remembered notes matching a keyword query, as data (capped, whole notes) | auto; exists only with `[memory] enabled` |
 
 ## Safety rules
 
@@ -98,11 +100,12 @@ internal/config/      settings file: defaults, strict decoding, validation
 internal/terangreal/  Tool interface, registry, os.Root-confined roots, the tools
 internal/audit/       JSON Lines audit log
 internal/transcript/  JSON Lines session transcript: every message and tool decision
+internal/memory/      notes kept across sessions: owner-only JSON Lines store, keyword search
 internal/loop/        the agent loop: permissions, caps, results back to the model
-contrib/claude-code/  the Claude Code hook and settings that keep transcripts from Claude Code
+contrib/claude-code/  the Claude Code hook and settings that keep transcripts and memory from Claude Code
 ```
 
-- **Transcripts are never read from Claude Code.** They hold conversations with the local model and everything it read. Tests write transcripts under temp folders only.
+- **Transcripts and memory are never read from Claude Code.** They hold conversations with the local model and everything it read. Tests write them under temp folders only.
 
 ## Decisions
 

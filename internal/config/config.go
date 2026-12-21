@@ -39,11 +39,31 @@ type Settings struct {
 	Display          Display     `toml:"display"`
 	WebSearch        WebSearch   `toml:"web_search"`
 	Transcripts      Transcripts `toml:"transcripts"`
+	Memory           Memory      `toml:"memory"`
 
 	// TranscriptDir is where session transcripts go: angreal's folder in
 	// the user's state directory. It is derived, never read from the file.
 	TranscriptDir string `toml:"-"`
+	// MemoryDir is where remembered notes are kept, beside the transcripts
+	// and shared by every session whatever folder it starts in. It is
+	// derived, never read from the file.
+	MemoryDir string `toml:"-"`
 }
+
+// Memory says whether notes are remembered across sessions. When enabled,
+// the remember and recall tools are added to the enabled tools.
+type Memory struct {
+	Enabled bool `toml:"enabled"`
+	// MaxRecallBytes caps how much remembered text one recall returns.
+	MaxRecallBytes int `toml:"max_recall_bytes"`
+}
+
+// MinRecallBytes is the smallest recall cap the settings accept.
+const MinRecallBytes = 512
+
+// MemoryTools are the tools [memory] enabled adds. They are never named in
+// tools.enabled: the memory setting is the one switch.
+var MemoryTools = []string{"remember", "recall"}
 
 // WebSearch says where web_search sends its queries.
 type WebSearch struct {
@@ -153,6 +173,7 @@ func Defaults() Settings {
 		Tools:       Tools{Enabled: []string{"read_file", "list_dir", "search_files", "jq"}},
 		Display:     Display{Reasoning: "dimmed"},
 		Transcripts: Transcripts{Enabled: true},
+		Memory:      Memory{MaxRecallBytes: 4096},
 	}
 }
 
@@ -279,7 +300,13 @@ func (s *Settings) finish(env Env) error {
 		}
 		s.SystemPrompt = prompt
 	}
-	return s.validate()
+	if err := s.validate(); err != nil {
+		return err
+	}
+	if s.Memory.Enabled {
+		s.Tools.Enabled = append(slices.Clone(s.Tools.Enabled), MemoryTools...)
+	}
+	return nil
 }
 
 // readPromptFile reads a system prompt file: a regular file of UTF-8 text, not
@@ -338,6 +365,7 @@ func (s *Settings) resolvePaths(env Env) error {
 		}
 	}
 	s.TranscriptDir = filepath.Join(StateDir(env), "transcripts")
+	s.MemoryDir = MemoryDir(env)
 	if s.SystemPromptFile != "" {
 		if s.SystemPromptFile, err = resolve(s.SystemPromptFile, env); err != nil {
 			return fmt.Errorf("system_prompt_file: %w", err)
@@ -362,6 +390,11 @@ func StateDir(env Env) string {
 		state = filepath.Join(env.Home, ".local", "state")
 	}
 	return filepath.Join(state, "angreal")
+}
+
+// MemoryDir is the folder remembered notes are kept in, inside StateDir.
+func MemoryDir(env Env) string {
+	return filepath.Join(StateDir(env), "memory")
 }
 
 // resolveRoot resolves a root and refuses one that reaches into another
@@ -484,6 +517,20 @@ func (s *Settings) validate() error {
 	if l.MaxToolOutputBytes > 0 && l.MaxToolOutputBytes < MinToolOutputBytes {
 		errs = append(errs, fmt.Errorf("limits.max_tool_output_bytes must be at least %d, so a cut result can say it was cut; got %d",
 			MinToolOutputBytes, l.MaxToolOutputBytes))
+	}
+	for _, name := range MemoryTools {
+		if slices.Contains(s.Tools.Enabled, name) {
+			errs = append(errs, fmt.Errorf("tools.enabled names %s; memory's tools are turned on by [memory] enabled = true, not listed", name))
+		}
+		if _, ok := s.Tools.Permissions[name]; ok && !s.Memory.Enabled {
+			errs = append(errs, fmt.Errorf("tools.permissions sets %s, but memory is off; set [memory] enabled = true to use it", name))
+		}
+	}
+	if m := s.Memory.MaxRecallBytes; m < MinRecallBytes {
+		errs = append(errs, fmt.Errorf("memory.max_recall_bytes must be at least %d, room for a recalled note beside the notice around it; got %d", MinRecallBytes, m))
+	} else if l.MaxToolOutputBytes > 0 && m > l.MaxToolOutputBytes {
+		errs = append(errs, fmt.Errorf("memory.max_recall_bytes (%d) must be at most limits.max_tool_output_bytes (%d), or recalled text would be cut mid-entry",
+			m, l.MaxToolOutputBytes))
 	}
 	return errors.Join(errs...)
 }

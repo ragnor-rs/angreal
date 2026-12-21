@@ -502,3 +502,54 @@ func TestTranscriptsCanBeTurnedOff(t *testing.T) {
 		t.Errorf("turning transcripts off moved the audit log: %q", s.LogFile)
 	}
 }
+
+func TestMemoryIsOffByDefaultAndKeptInTheStateFolder(t *testing.T) {
+	env, _ := testEnv(t)
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Memory.Enabled || slices.Contains(s.Tools.Enabled, "remember") || slices.Contains(s.Tools.Enabled, "recall") {
+		t.Errorf("defaults turn memory on: %+v, tools %v", s.Memory, s.Tools.Enabled)
+	}
+	if s.MemoryDir != filepath.Join(StateDir(env), "memory") || StateDir(env) != filepath.Dir(s.TranscriptDir) {
+		t.Errorf("memory folder = %q, want memory beside the transcripts in %q", s.MemoryDir, StateDir(env))
+	}
+	elsewhere := env
+	elsewhere.Dir = "/somewhere/else"
+	if MemoryDir(elsewhere) != s.MemoryDir {
+		t.Errorf("the memory folder depends on the start folder: %q vs %q", MemoryDir(elsewhere), s.MemoryDir)
+	}
+}
+
+func TestMemoryOnAddsItsTools(t *testing.T) {
+	env, path := testEnv(t)
+	writeSettings(t, path, "[memory]\nenabled = true\nmax_recall_bytes = 2048\n[tools.permissions]\nremember = \"auto\"\n")
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(s.Tools.Enabled, "remember") || !slices.Contains(s.Tools.Enabled, "recall") || s.Memory.MaxRecallBytes != 2048 {
+		t.Errorf("memory on: tools %v, cap %d", s.Tools.Enabled, s.Memory.MaxRecallBytes)
+	}
+}
+
+func TestMemorySettingsThatAreRefused(t *testing.T) {
+	for name, c := range map[string]struct{ body, want string }{
+		"misspelled key":       {"[memory]\nenabld = true\n", `"memory.enabld"`},
+		"wrong type":           {"[memory]\nenabled = \"yes\"\n", `"memory.enabled"`},
+		"listed as a tool":     {"[tools]\nenabled = [\"read_file\", \"recall\"]\n", "[memory] enabled"},
+		"permission while off": {"[tools.permissions]\nremember = \"auto\"\n", "memory is off"},
+		"cap too small":        {"[memory]\nmax_recall_bytes = 100\n", "memory.max_recall_bytes must be at least"},
+		"cap over tool output": {"[limits]\nmax_tool_output_bytes = 1024\n[memory]\nmax_recall_bytes = 2048\n", "at most limits.max_tool_output_bytes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, path := testEnv(t)
+			writeSettings(t, path, c.body)
+			_, _, err := Load(env)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("Load = %v, want an error naming %s", err, c.want)
+			}
+		})
+	}
+}

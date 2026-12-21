@@ -1,0 +1,149 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/ragnor-rs/angreal/internal/config"
+	"github.com/ragnor-rs/angreal/internal/memory"
+	"github.com/ragnor-rs/angreal/internal/terangreal"
+)
+
+const memoryUsage = `usage:
+  angreal memory list         show what is remembered
+  angreal memory forget ID    remove the entry with that id
+`
+
+// memoryCommand runs "angreal memory ...": listing and removing remembered
+// notes. It reads no settings and contacts no model server, so it works
+// whatever the settings say and with no server running. It returns the exit
+// status.
+func memoryCommand(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		_, _ = io.WriteString(stderr, memoryUsage)
+		return 2
+	}
+	env, err := config.ProcessEnv()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "angreal:", err)
+		return 1
+	}
+	store := memory.Open(config.MemoryDir(env))
+	switch args[0] {
+	case "list":
+		fs := flag.NewFlagSet("angreal memory list", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
+			_, _ = io.WriteString(stderr, memoryUsage)
+			return 2
+		}
+		return listMemory(store, stdout, stderr)
+	case "forget":
+		fs := flag.NewFlagSet("angreal memory forget", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 1 {
+			_, _ = io.WriteString(stderr, memoryUsage)
+			return 2
+		}
+		e, err := store.Remove(fs.Arg(0))
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "angreal:", visible(err.Error()))
+			return 1
+		}
+		_, _ = fmt.Fprintf(stdout, "forgot %s: %s\n", e.ID, indent(visible(e.Text)))
+		return 0
+	default:
+		_, _ = io.WriteString(stderr, memoryUsage)
+		return 2
+	}
+}
+
+func listMemory(store *memory.Store, stdout, stderr io.Writer) int {
+	entries, err := store.List()
+	switch {
+	case len(entries) == 0 && err == nil:
+		_, _ = fmt.Fprintf(stdout, "nothing is remembered (%s)\n", store.Path())
+	case len(entries) > 0:
+		_, _ = fmt.Fprintf(stdout, "%d remembered in %s, oldest first:\n", len(entries), store.Path())
+	}
+	for _, e := range entries {
+		_, _ = fmt.Fprintf(stdout, "\n%s  %s  %s", e.ID, e.Added.Local().Format("2006-01-02 15:04"), sourceWords(e))
+		if e.Session != "" {
+			_, _ = fmt.Fprintf(stdout, "  session %s", visible(e.Session))
+		}
+		_, _ = fmt.Fprintf(stdout, "\n    %s\n", indent(visible(e.Text)))
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "angreal: %s; it is left as it is\n", visible(err.Error()))
+		return 1
+	}
+	return 0
+}
+
+// sourceWords says briefly who an entry's text came from.
+func sourceWords(e memory.Entry) string {
+	var s string
+	switch e.Source {
+	case memory.SourcePerson:
+		s = "said by you"
+	case memory.SourceTool:
+		s = "from a tool result"
+	default:
+		s = "the model's conclusion"
+	}
+	if len(e.ToolsSeen) > 0 {
+		s += " (after " + visible(strings.Join(e.ToolsSeen, ", ")) + ")"
+	}
+	return s
+}
+
+// indent keeps the later lines of a multi-line note under its first.
+func indent(s string) string {
+	return strings.ReplaceAll(s, "\n", "\n    ")
+}
+
+// openMemory sets up a session's memory, when the settings turn it on, and
+// returns it with the banner line saying what state it is in. The store is
+// read once here, so a damaged file is told before the first prompt.
+func openMemory(s *config.Settings) (*terangreal.Memory, string) {
+	if !s.Memory.Enabled {
+		return nil, "off (memory.enabled is not set in the settings)"
+	}
+	m := &terangreal.Memory{Store: memory.Open(s.MemoryDir), MaxRecallBytes: s.Memory.MaxRecallBytes}
+	entries, err := m.Store.List()
+	if err != nil {
+		m.Fail(err)
+		return m, "NOT IN USE — " + visible(err.Error()) + "; this session runs without memory and the file is left as it is"
+	}
+	return m, fmt.Sprintf("on, %d notes in %s (shared by every session; `angreal memory list` shows them)", len(entries), s.MemoryDir)
+}
+
+// wireMemory connects a session's memory to the terminal: each note saved is
+// shown, and a failure is told once.
+func wireMemory(m *terangreal.Memory, w io.Writer, printer *chunkPrinter, session string) {
+	if m == nil {
+		return
+	}
+	m.Session = session
+	m.OnAdd = func(e memory.Entry) {
+		printer.End()
+		_, _ = fmt.Fprintf(w, "\n[memory: saved note %s: %s]\n", e.ID, visible(e.Text))
+	}
+	m.OnFault = func(err error) {
+		printer.End()
+		_, _ = fmt.Fprintf(w, "\n[memory: %s; the rest of this session runs without memory, and the memory file is left as it was]\n",
+			visible(err.Error()))
+	}
+}
+
+// sessionName names a session in the notes it saves: its transcript, or its
+// start time where it is not recorded.
+func sessionName(transcriptPath string, started time.Time) string {
+	if transcriptPath != "" {
+		return transcriptPath
+	}
+	return "unrecorded, started " + started.Format(time.RFC3339)
+}

@@ -28,8 +28,11 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "memory" {
+		os.Exit(memoryCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 {
-		fmt.Fprintln(os.Stderr, "angreal takes no arguments; its settings live in", settingsHint())
+		fmt.Fprintln(os.Stderr, "angreal takes no arguments other than `angreal memory list` and `angreal memory forget ID`; its settings live in", settingsHint())
 		os.Exit(2)
 	}
 	if err := run(os.Stdin, os.Stdout); err != nil {
@@ -72,6 +75,7 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	}
 	defer func() { _ = writable.Close() }()
 
+	mem, memoryLine := openMemory(settings)
 	tools, err := terangreal.Build(
 		terangreal.Builtins(terangreal.Env{
 			Readable: readable, Writable: writable,
@@ -79,6 +83,7 @@ func run(stdin io.Reader, stdout io.Writer) error {
 			MaxOutputBytes: settings.Limits.MaxToolOutputBytes,
 			SearXNGURL:     settings.WebSearch.URL,
 			MaxFetchBytes:  settings.Limits.MaxFetchBytes,
+			Memory:         mem,
 		}),
 		settings.Tools.Enabled, settings.Tools.Permissions)
 	if err != nil {
@@ -106,10 +111,11 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	// After the server check, so a session that never starts leaves no
 	// transcript behind.
 	var record *transcript.Writer
+	started := time.Now()
 	transcriptLine := "off (transcripts.enabled = false in the settings)"
 	if settings.Transcripts.Enabled {
 		record, err = transcript.Open(settings.TranscriptDir, transcript.Header{
-			Model: settings.Model, ServerModels: client.Models(), Backend: b.URL, Started: time.Now(),
+			Model: settings.Model, ServerModels: client.Models(), Backend: b.URL, Started: started,
 		})
 		if err != nil {
 			transcriptLine = "NOT RECORDED — " + err.Error()
@@ -139,11 +145,19 @@ func run(stdin io.Reader, stdout io.Writer) error {
 		OnTool: func(call llm.ToolCall, decision string) {
 			printer.End()
 			_, _ = io.WriteString(stdout, toolLine(call, decision))
+			if mem != nil && (decision == string(terangreal.Auto) || decision == "confirmed") {
+				mem.SawTool(call.Name)
+			}
 		},
 	}
+	var recordPath string
+	if record != nil {
+		recordPath = record.Path()
+	}
+	wireMemory(mem, stdout, printer, sessionName(recordPath, started))
 	agent.SetSystemPrompt(settings.SystemPrompt)
 
-	banner(stdout, settings, from, transcriptLine)
+	banner(stdout, settings, from, transcriptLine, memoryLine)
 	// The system prompt is the transcript's first message: a failure on it
 	// is told before the first prompt.
 	transcriptFailed = transcriptNotice(stdout, record, transcriptFailed)
@@ -205,7 +219,7 @@ func transcriptNotice(w io.Writer, record *transcript.Writer, told bool) bool {
 	return true
 }
 
-func banner(w io.Writer, s *config.Settings, from, transcriptLine string) {
+func banner(w io.Writer, s *config.Settings, from, transcriptLine, memoryLine string) {
 	source := "built-in defaults (no settings file)"
 	if from != "" {
 		source = from
@@ -226,9 +240,9 @@ func banner(w io.Writer, s *config.Settings, from, transcriptLine string) {
 	default:
 		search = "through " + s.WebSearch.URL
 	}
-	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nsystem prompt: %s\nreadable: %s\nwritable: %s\nweb search: %s\naudit log: %s\ntranscript: %s\nreasoning: %s, %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
+	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nsystem prompt: %s\nreadable: %s\nwritable: %s\nweb search: %s\naudit log: %s\ntranscript: %s\nmemory: %s\nreasoning: %s, %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
 		model, s.Backend.URL, source, promptSource(s), listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), search, s.LogFile,
-		transcriptLine, effort, s.Display.Reasoning, s.Limits.TokenBudget)
+		transcriptLine, memoryLine, effort, s.Display.Reasoning, s.Limits.TokenBudget)
 }
 
 // promptSource says where the system prompt in force came from.
