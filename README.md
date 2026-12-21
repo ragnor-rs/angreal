@@ -189,7 +189,7 @@ Lines break where the model broke them.
 
 | Markdown | Shown as |
 |---|---|
-| `# Heading` to `###### Heading` | bold; a level-1 heading is also underlined |
+| `# Heading` to `###### Heading`, with or without closing `#`s | bold; a level-1 heading is also underlined |
 | `**bold**`, `*emphasis*` or `_emphasis_`, `***both***` | bold, italic, bold italic |
 | `` `code` `` | dim |
 | a fenced code block (```` ``` ```` or `~~~`) | dim, each line exactly as written, fence lines included |
@@ -199,8 +199,11 @@ Lines break where the model broke them.
 | `[text](target)` | the text underlined, then the target in parentheses: `text (target)` |
 
 Everything else is shown as written, character for character: tables (any line holding a `|`
-outside code), images, horizontal rules, headings underlined with `===` or `---`, raw HTML,
-strikethrough, footnotes and link definitions, task-list items (`- [ ]`), and indented code blocks.
+outside code), images, horizontal rules, the `===` or `---` line under a heading written that way,
+raw HTML, strikethrough, footnotes and link definitions, task-list items (`- [ ]`), and indented
+code blocks. The text line of a heading underlined with `===` or `---` is shown when it ends, before
+the underline arrives, so it is shown like any other line: plain text stays as written, and bold or
+emphasis in it is rendered.
 An `*`, `_` or backtick that does not open and close a construct on the same line is shown as
 written, and `_` inside a word (`snake_case_name`) never starts emphasis. A backslash before a
 punctuation character (`\*`, `\_`, `` \` ``, `\#`) shows that character literally.
@@ -209,7 +212,11 @@ A link's target is always printed, as text, so a link whose text names one place
 it points to another. Control characters and escape sequences in an answer are shown written out
 (`\x1b`) wherever they appear, so an answer cannot move the cursor, change colours or hide text;
 the only escape sequences angreal writes are its own styling, which is reset at the end of every
-line. Reasoning is never rendered: it is dimmed or hidden as `display.reasoning` says.
+line. Reasoning the server marks as such is never rendered: it is dimmed or hidden as
+`display.reasoning` says. Reasoning streamed after a `<think>` the chat template left in the prompt
+is only known as reasoning once `</think>` arrives, so up to there it is shown, and rendered, as
+answer text; at `</think>` every block it opened is closed, so the answer starts with none carried
+over.
 
 When the output is not a terminal (piped or redirected to a file), answers are printed exactly as
 the model wrote them. Rendering only changes what is shown: the conversation sent back to the model

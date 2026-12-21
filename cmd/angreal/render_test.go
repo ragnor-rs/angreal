@@ -146,6 +146,94 @@ func TestRenderingTurnedOffPrintsAnswersAsBefore(t *testing.T) {
 	}
 }
 
+// reasoningServer is a model server whose first reply is reasoning followed
+// directly by one list_dir call, with no answer text between them, and whose
+// later replies are Markdown.
+func reasoningServer(t *testing.T) string {
+	t.Helper()
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			_, _ = io.WriteString(w, `{"data":[{"id":"m"}]}`)
+			return
+		}
+		n++
+		w.Header().Set("Content-Type", "text/event-stream")
+		if n == 1 {
+			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"reasoning":"hmm **r**"}}]}`+"\n\n")
+			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"list_dir","arguments":"{\"path\":\".\"}"}}]}}]}`+"\n\n")
+		} else {
+			q, _ := json.Marshal(lastAnswer)
+			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%s}}]}\n\n", q)
+		}
+		_, _ = io.WriteString(w, `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/v1"
+}
+
+// The conversation printed by a session with reasoningServer, from the start
+// of the reasoning to the end of the last answer, exactly as angreal printed
+// it before answers were rendered: unchanged wherever rendering is not on.
+const (
+	question      = "list_dir wants to run with arguments:\n  {\"path\":\".\"}\nAllow? [y/N] "
+	toolConfirmed = "\n[list_dir {\"path\":\".\"}: confirmed]\n"
+	goldenPiped   = "[thinking]\nhmm **r**\n" + question + "\n[/thinking]\n" + toolConfirmed + lastAnswer + "\n"
+	goldenTermRaw = "\x1b[2mhmm **r**\n" + question + "\x1b[0m\n" + toolConfirmed + lastAnswer + "\n"
+)
+
+func TestOutputIsAsBeforeWhereverRenderingIsNotOn(t *testing.T) {
+	const confirmList = "[tools.permissions]\nlist_dir = \"confirm\""
+	for _, c := range []struct {
+		name     string
+		extra    string
+		terminal bool
+		want     string
+	}{
+		{"not a terminal", confirmList, false, goldenPiped},
+		{"not a terminal, setting off", "[display]\nmarkdown = false\n" + confirmList, false, goldenPiped},
+		{"terminal, setting off", "[display]\nmarkdown = false\n" + confirmList, true, goldenTermRaw},
+	} {
+		out, _ := sessionOn(t, reasoningServer(t), c.extra, c.terminal, "look around", "y")
+		start := strings.Index(out, "\n> ")
+		if start < 0 {
+			t.Fatalf("%s: no prompt in %q", c.name, out)
+		}
+		// The conversation follows the first prompt; the next prompt ends it.
+		conv := out[start+len("\n> "):]
+		if end := strings.Index(conv, "\n\n> "); end >= 0 {
+			conv = conv[:end+1]
+		}
+		if conv != c.want {
+			t.Errorf("%s: printed\n%q\nwant\n%q", c.name, conv, c.want)
+		}
+	}
+}
+
+func TestRenderedSessionEndsReasoningBeforeTheQuestion(t *testing.T) {
+	out, _ := sessionOn(t, reasoningServer(t), "[tools.permissions]\nlist_dir = \"confirm\"", true, "look around", "y")
+	want := "\x1b[2mhmm **r**\x1b[0m\n\n" + question
+	if !strings.Contains(out, want) {
+		t.Errorf("printed %q, want reasoning ended before the question: %q", out, want)
+	}
+	if want := boldUnd + "Done" + reset + "\n" + "• item " + faint + "x" + reset; !strings.Contains(out, want) {
+		t.Errorf("answer not rendered; output:\n%q", out)
+	}
+}
+
+func TestUntaggedReasoningCarriesNoBlockIntoTheAnswer(t *testing.T) {
+	var out strings.Builder
+	p := renderingPrinter(&out)
+	p.Print(llm.Chunk{Text: "```thinking"})
+	p.Print(llm.Chunk{Text: "\n", ReasoningEnded: true})
+	p.Print(llm.Chunk{Text: "*a*\n"})
+	p.End()
+	want := faint + "```thinking" + reset + "\n" + italic + "a" + reset + "\n"
+	if out.String() != want {
+		t.Errorf("printed %q, want %q", out.String(), want)
+	}
+}
+
 func renderingPrinter(out io.Writer) *chunkPrinter {
 	return &chunkPrinter{w: out, terminal: true, md: &mdRenderer{w: out}}
 }
@@ -191,7 +279,7 @@ func TestAnswerBeforeAQuestionIsFinishedFirst(t *testing.T) {
 
 	// Dimmed reasoning is ended before the question too.
 	out.Reset()
-	p = &chunkPrinter{w: &out, terminal: true}
+	p = renderingPrinter(&out)
 	p.Print(llm.Chunk{Text: "hmm", Reasoning: true})
 	c = &terminalConfirmer{in: newLineReader(strings.NewReader("n\n")), out: &out, flush: p.End}
 	if _, err := c.Confirm(t.Context(), "write_file", nil, "the diff"); err != nil {

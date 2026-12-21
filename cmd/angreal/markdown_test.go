@@ -38,6 +38,11 @@ func TestMarkdownConstructsAreShownFormatted(t *testing.T) {
 		{"heading 5", "##### Sub\n", bold + "Sub" + reset + "\n"},
 		{"heading 6", "###### Sub\n", bold + "Sub" + reset + "\n"},
 		{"heading with emphasis", "## a *b*\n", bold + "a " + boldIt + "b" + reset + "\n"},
+		{"heading closing run", "## Title ##\n", bold + "Title" + reset + "\n"},
+		{"heading closing run, spaces after", "# Title #  \n", boldUnd + "Title" + reset + "\n"},
+		{"heading # inside a word", "## C# notes\n", bold + "C# notes" + reset + "\n"},
+		{"heading # glued to text", "# a #b\n", boldUnd + "a #b" + reset + "\n"},
+		{"heading escaped closing #", "# Title \\#\n", boldUnd + "Title #" + reset + "\n"},
 		{"bold", "a **b** c\n", "a " + bold + "b" + reset + " c\n"},
 		{"emphasis", "*i* and _j_\n", italic + "i" + reset + " and " + italic + "j" + reset + "\n"},
 		{"bold italic", "***x***\n", boldIt + "x" + reset + "\n"},
@@ -265,6 +270,25 @@ func TestEscapesInsideMarkdownStayVisible(t *testing.T) {
 				t.Errorf("%s in %s: rendered %q, want the control character shown as %q", pname, cname, got, want)
 			}
 		}
+	}
+}
+
+func TestCRLFLineEndsAreReadAsLineEnds(t *testing.T) {
+	cr := `\x0d`
+	got := rendered("```\r\n**x**\r\n```\r\nafter *y*\r\n# H\r\n")
+	want := faint + "```" + reset + cr + "\n" + faint + "**x**" + reset + cr + "\n" + faint + "```" + reset + cr + "\n" +
+		"after " + italic + "y" + reset + cr + "\n" + boldUnd + "H" + reset + cr + "\n"
+	if got != want {
+		t.Errorf("rendered %q, want %q", got, want)
+	}
+}
+
+func TestSetextHeadingTextIsShownBeforeItsUnderline(t *testing.T) {
+	// The text line is shown as soon as it ends, before the underline that
+	// would make it a heading arrives, so it is shown as any line would be.
+	got := rendered("**Title**\n---\n")
+	if want := bold + "Title" + reset + "\n---\n"; got != want {
+		t.Errorf("rendered %q, want %q", got, want)
 	}
 }
 

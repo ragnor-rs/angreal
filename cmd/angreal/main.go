@@ -183,11 +183,17 @@ func runSession(stdin io.Reader, stdout io.Writer, resume string, terminal bool)
 	if terminal && settings.Display.Markdown {
 		printer.md = &mdRenderer{w: stdout}
 	}
+	confirmer := &terminalConfirmer{in: in, out: stdout}
+	if printer.md != nil {
+		// A rendered line is held until it ends; the question must not wait
+		// behind it. Unrendered output is left exactly as it always was.
+		confirmer.flush = printer.End
+	}
 	agent := &loop.Agent{
 		Backend:    client,
 		Model:      settings.Model,
 		Tools:      tools,
-		Confirm:    &terminalConfirmer{in: in, out: stdout, flush: printer.End},
+		Confirm:    confirmer,
 		Log:        log,
 		Transcript: record,
 		Limits: loop.Limits{
@@ -387,6 +393,11 @@ func (p *chunkPrinter) Print(c llm.Chunk) {
 		return
 	}
 	if !p.inReasoning && p.md != nil {
+		if c.ReasoningEnded {
+			// What was rendered so far was reasoning: nothing it opened
+			// carries into the answer.
+			p.md.end()
+		}
 		p.md.write(c.Text)
 		return
 	}

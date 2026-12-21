@@ -78,6 +78,10 @@ type Request struct {
 type Chunk struct {
 	Text      string
 	Reasoning bool
+	// ReasoningEnded marks the chunk that follows reasoning streamed with no
+	// opening tag: the answer text before it was reasoning, and the answer
+	// proper starts here.
+	ReasoningEnded bool
 }
 
 // Backend is a model server. Implementations live in subpackages.

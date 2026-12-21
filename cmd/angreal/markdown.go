@@ -38,7 +38,13 @@ func (r *mdRenderer) write(text string) {
 		}
 		line := r.partial[:i]
 		r.partial = r.partial[i+1:]
-		_, _ = io.WriteString(r.w, r.render(line)+"\n")
+		// A CR before the line break is part of the line ending: it is not
+		// read as Markdown, and still shown written out, as it always was.
+		cr := ""
+		if strings.HasSuffix(line, "\r") {
+			line, cr = line[:len(line)-1], visible("\r")
+		}
+		_, _ = io.WriteString(r.w, r.render(line)+cr+"\n")
 	}
 }
 
@@ -300,7 +306,16 @@ func atxHeading(s string) (string, int, bool) {
 	if level < 1 || level > 6 || len(rest) == level || (rest[level] != ' ' && rest[level] != '\t') {
 		return "", 0, false
 	}
-	content := strings.TrimLeft(rest[level:], " \t")
+	content := strings.TrimRight(strings.TrimLeft(rest[level:], " \t"), " \t")
+	// An optional closing run of #s, after a blank, is markup too.
+	if closing := strings.TrimRight(content, "#"); closing != content {
+		switch {
+		case closing == "":
+			content = ""
+		case strings.HasSuffix(closing, " ") || strings.HasSuffix(closing, "\t"):
+			content = strings.TrimRight(closing, " \t")
+		}
+	}
 	if strings.TrimSpace(content) == "" {
 		return "", 0, false // an empty heading is shown as written
 	}
