@@ -348,7 +348,7 @@ func (s *Settings) resolvePaths(env Env) error {
 			return fmt.Errorf("paths.writable: %w", err)
 		}
 	}
-	s.TranscriptDir = filepath.Join(StateDir(env), "transcripts")
+	s.TranscriptDir = TranscriptDir(env)
 	if s.SystemPromptFile != "" {
 		if s.SystemPromptFile, err = resolve(s.SystemPromptFile, env); err != nil {
 			return fmt.Errorf("system_prompt_file: %w", err)
@@ -373,6 +373,12 @@ func StateDir(env Env) string {
 		state = filepath.Join(env.Home, ".local", "state")
 	}
 	return filepath.Join(state, "angreal")
+}
+
+// TranscriptDir is where session transcripts go, so they can be listed
+// without reading the settings file.
+func TranscriptDir(env Env) string {
+	return filepath.Join(StateDir(env), "transcripts")
 }
 
 // resolveRoot resolves a root and refuses one that reaches into another

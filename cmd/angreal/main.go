@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -28,13 +29,49 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 {
-		fmt.Fprintln(os.Stderr, "angreal takes no arguments; its settings live in", settingsHint())
+	err := run(os.Args[1:], os.Stdin, os.Stdout)
+	var bad usageError
+	switch {
+	case err == nil, errors.Is(err, flag.ErrHelp):
+	case errors.As(err, &bad):
+		fmt.Fprintf(os.Stderr, "angreal: %s\nangreal's settings live in %s\n", bad, settingsHint())
 		os.Exit(2)
-	}
-	if err := run(os.Stdin, os.Stdout); err != nil {
+	default:
 		fmt.Fprintln(os.Stderr, "angreal:", err)
 		os.Exit(1)
+	}
+}
+
+// run takes the command line after the program's name: nothing starts a new
+// session, "sessions" lists the saved ones, "resume" carries one on.
+func run(args []string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) == 0 {
+		return runSession(stdin, stdout, "")
+	}
+	switch args[0] {
+	case "sessions":
+		rest, err := subcommand("sessions", args[1:], stdout)
+		if err != nil {
+			return err
+		}
+		if len(rest) != 0 {
+			return usageError{"sessions takes no arguments"}
+		}
+		return listSessions(stdout)
+	case "resume":
+		rest, err := subcommand("resume", args[1:], stdout)
+		if err != nil {
+			return err
+		}
+		if len(rest) != 1 {
+			return usageError{"resume takes one session id or transcript location"}
+		}
+		return runSession(stdin, stdout, rest[0])
+	case "-h", "-help", "--help", "help":
+		_, _ = io.WriteString(stdout, usage)
+		return nil
+	default:
+		return usageError{fmt.Sprintf("unknown command %q", visible(args[0]))}
 	}
 }
 
@@ -46,7 +83,11 @@ func settingsHint() string {
 	return config.Path(env)
 }
 
-func run(stdin io.Reader, stdout io.Writer) error {
+// runSession runs one conversation on the terminal: a new one, or, with resume
+// naming a saved session, that session carried on. What the session may do
+// (tools, permissions, roots, limits, the system prompt) always comes from
+// the settings, never from a transcript.
+func runSession(stdin io.Reader, stdout io.Writer, resume string) error {
 	env, err := config.ProcessEnv()
 	if err != nil {
 		return err
@@ -54,6 +95,14 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	settings, from, err := config.Load(env)
 	if err != nil {
 		return err
+	}
+	// Before anything starts, so a transcript that cannot be resumed is
+	// refused with nothing begun and no new transcript left behind.
+	var resumed *transcript.Session
+	if resume != "" {
+		if resumed, err = loadResumed(env, settings.TranscriptDir, resume); err != nil {
+			return err
+		}
 	}
 	// Before the backend check, so the warning is seen even when the server
 	// failed because of the cap.
@@ -108,9 +157,15 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	var record *transcript.Writer
 	transcriptLine := "off (transcripts.enabled = false in the settings)"
 	if settings.Transcripts.Enabled {
-		record, err = transcript.Open(settings.TranscriptDir, transcript.Header{
+		// A resumed session is recorded in a new transcript naming the one it
+		// carries on, which is only ever read.
+		header := transcript.Header{
 			Model: settings.Model, ServerModels: client.Models(), Backend: b.URL, Started: time.Now(),
-		})
+		}
+		if resumed != nil {
+			header.ResumedFrom = resumed.Path
+		}
+		record, err = transcript.Open(settings.TranscriptDir, header)
 		if err != nil {
 			transcriptLine = "NOT RECORDED — " + err.Error()
 			_, _ = fmt.Fprintf(stdout, "[%s; this session is not being recorded]\n", err)
@@ -142,8 +197,14 @@ func run(stdin io.Reader, stdout io.Writer) error {
 		},
 	}
 	agent.SetSystemPrompt(settings.SystemPrompt)
+	if resumed != nil {
+		agent.Load(resumed.Messages)
+	}
 
 	banner(stdout, settings, from, transcriptLine)
+	if resumed != nil {
+		resumeNotices(stdout, resumed, settings, client.Models())
+	}
 	// The system prompt is the transcript's first message: a failure on it
 	// is told before the first prompt.
 	transcriptFailed = transcriptNotice(stdout, record, transcriptFailed)
