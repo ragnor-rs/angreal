@@ -385,7 +385,8 @@ that. None of this stops you from reading your own transcripts.
 
 `angreal sessions` lists the saved sessions in the transcript folder, newest first. Each line
 gives the session's id (its transcript's file name without `.jsonl`), when it started in local
-time, the model it ran on, the opening of its first message and how many messages it holds. A file
+time, the model it ran on, the opening of its first message and how many messages a resume loads;
+a compacted session says so, and how many of its first turns the summary stands for. A file
 in the folder that is not a readable angreal transcript is listed as `unreadable`, with the reason,
 and a transcript with a damaged entry is marked `damaged at line N`. A transcript whose file name
 does not end in `.jsonl` is shown with the command that resumes it by its location. Listing needs neither the

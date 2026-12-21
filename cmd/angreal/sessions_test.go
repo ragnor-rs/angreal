@@ -93,3 +93,13 @@ func TestATranscriptWithoutTheSuffixIsListedWithItsLocation(t *testing.T) {
 		t.Errorf("the list gives an id resume cannot find:\n%s", out)
 	}
 }
+
+func TestACompactedSessionIsListedAsCompacted(t *testing.T) {
+	line := sessionLine(transcript.Summary{ID: "s", Path: "s.jsonl", Model: "m", Opening: "q1", Messages: 3, SummaryTurns: 2})
+	if !strings.Contains(line, "“q1”  3 messages (compacted: a summary stands for its first 2 turns)") {
+		t.Errorf("line = %q, want the opening, the count and that a summary stands for 2 turns", line)
+	}
+	if line := sessionLine(transcript.Summary{ID: "s", Path: "s.jsonl", Model: "m", Opening: "q1", Messages: 3}); strings.Contains(line, "compacted") {
+		t.Errorf("a session never compacted is listed as compacted: %q", line)
+	}
+}

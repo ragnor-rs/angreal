@@ -52,6 +52,10 @@ type Session struct {
 	// Problem is the first damaged entry, where there is one: nothing from
 	// it on is in Messages.
 	Problem *Problem
+
+	// opening is the first user message the transcript records, a turn a
+	// compaction replaced included.
+	opening string
 }
 
 // Problem names a damaged entry.
@@ -82,8 +86,13 @@ func (s *Session) RecordedModel() string {
 	return strings.Join(s.RecordedModels(), ", ")
 }
 
-// Opening is the first user message, or "" where there is none.
+// Opening is the first user message the transcript records, one a
+// compaction later replaced included, so a session is known by how it began;
+// "" where there is none.
 func (s *Session) Opening() string {
+	if s.opening != "" {
+		return s.opening
+	}
 	for _, m := range s.Messages {
 		if m.Role == llm.RoleUser {
 			return m.Content
@@ -221,6 +230,9 @@ func (b *builder) add(raw []byte) string {
 		return ""
 	case llm.RoleUser:
 		b.answerOpen()
+		if b.s.opening == "" {
+			b.s.opening = e.Content
+		}
 	case llm.RoleAssistant:
 		b.answerOpen()
 		m.Truncated, m.Model = e.Truncated, e.Model
@@ -257,9 +269,11 @@ func (b *builder) add(raw []byte) string {
 // session carries on the conversation the model was last sent. The replaced
 // messages are still in the transcript above the entry.
 func (b *builder) compact(e entryIn) string {
-	b.answerOpen()
 	msgs := b.s.Messages
 	switch {
+	case len(b.open) > 0:
+		// angreal compacts only between turns, when every call has its result.
+		return "a compaction while tool calls still await their results"
 	case e.ReplacedMessages == nil || e.ReplacedTurns == nil:
 		return "a compaction with no replaced_messages or replaced_turns"
 	case e.SummaryRole != llm.RoleAssistant:
