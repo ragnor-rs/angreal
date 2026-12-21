@@ -508,6 +508,10 @@ func TestTranscriptsAreOnByDefaultInTheStateDirectory(t *testing.T) {
 	if s.TranscriptDir != "/state/angreal/transcripts" {
 		t.Errorf("transcript dir with XDG_STATE_HOME = %q", s.TranscriptDir)
 	}
+	// Listing sessions reads the folder without the settings: one name for it.
+	if TranscriptDir(env) != s.TranscriptDir {
+		t.Errorf("TranscriptDir(env) = %q, settings say %q", TranscriptDir(env), s.TranscriptDir)
+	}
 }
 
 func TestTranscriptsCanBeTurnedOff(t *testing.T) {

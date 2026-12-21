@@ -7,6 +7,9 @@
 // are written whole as they happen, so a session that is killed leaves every
 // entry completed before it stopped. Nothing here truncates, rewrites or
 // removes a transcript.
+//
+// Load reads one back so a session can carry on from it, and List reads the
+// folder of them; both only read.
 package transcript
 
 import (
@@ -35,6 +38,9 @@ type Header struct {
 	// Backend is the model server's base URL.
 	Backend string
 	Started time.Time
+	// ResumedFrom is the transcript this session carried on, or "" for a
+	// session started fresh.
+	ResumedFrom string
 }
 
 // Writer appends entries to one session's transcript. A nil *Writer
@@ -65,6 +71,7 @@ type sessionEntry struct {
 	Model        string    `json:"model"`
 	ServerModels []string  `json:"server_models"`
 	Backend      string    `json:"backend"`
+	ResumedFrom  string    `json:"resumed_from,omitempty"`
 }
 
 type messageEntry struct {
@@ -117,6 +124,7 @@ func Open(dir string, h Header) (*Writer, error) {
 	if err := w.write(sessionEntry{
 		Time: time.Now().UTC(), Type: TypeSession, Role: RoleAngreal,
 		Started: h.Started.UTC(), Model: h.Model, ServerModels: h.ServerModels, Backend: h.Backend,
+		ResumedFrom: h.ResumedFrom,
 	}); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("transcript %s: %w", path, err)

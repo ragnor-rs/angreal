@@ -64,6 +64,8 @@ could alone. angreal does the same for a local model: it gives it controlled acc
 - Saves every session as a transcript you can read later: the whole conversation, every tool call
   and the decision taken on it, and every tool result. It is on by default and can be turned off
   (see [Transcripts](#transcripts)).
+- Lists the saved sessions and carries one on where it left off, with the model seeing the earlier
+  conversation and no recorded tool call run again (see [Resuming a session](#resuming-a-session)).
 
 ## Requirements
 
@@ -94,6 +96,12 @@ cd ~/some/project   # the folder you want the model to be able to read
 
 Type a message and press Enter. Ctrl-C cancels the current turn (including a pending
 confirmation); Ctrl-D quits.
+
+```sh
+angreal                  # start a new session
+angreal sessions         # list the saved sessions, newest first
+angreal resume ID|PATH   # carry on a saved session (see "Resuming a session")
+```
 
 With no settings file, angreal runs on built-in defaults: the local `mlx_lm.server` and whatever
 model it has loaded, `read_file`, `list_dir`, `search_files` and `jq` only, **read access to the folder you start it
@@ -330,7 +338,8 @@ Each session gets a file of its own in the `transcripts` folder of angreal's sta
 
 A transcript is JSON Lines, one object per line, readable without angreal. The first line
 (`"type": "session"`, `"role": "angreal"`) records when the session started, the model the settings
-name, the models the server listed at start (`server_models`) and the server's address. Then, in order, each `"type": "message"` line holds a message of the
+name, the models the server listed at start (`server_models`), the server's address, and, for a
+resumed session, the transcript it carries on (`resumed_from`). Then, in order, each `"type": "message"` line holds a message of the
 conversation (system prompt, your messages, the model's replies with any tool calls it asked for
 and the model the server says produced them, and each tool result as the model received it), and
 each `"type": "tool_call"` line holds a tool call's arguments and the decision taken on it (`auto`,
@@ -361,7 +370,8 @@ in any project:
 2. Merge `settings-snippet.json` into `~/.claude/settings.json`. Its `Read` deny rules cover Claude
    Code's file tools. Its `PreToolUse` hook refuses Read, Grep, Glob and NotebookEdit calls inside
    the transcript folder, and shell commands (`cat`, `head`, `jq`, `grep`, `cp` and the like) that
-   name it, the state folder around it, or `XDG_STATE_HOME`, or that run from inside it. A path
+   name it, the state folder around it, or `XDG_STATE_HOME`, or that run from inside it. It also
+   refuses `angreal sessions` and `angreal resume`, which print text from transcripts. A path
    written as a glob, with braces or through a variable is expanded as the shell would expand it
    before it is checked. The hook command ends in `|| exit 2`, because Claude Code blocks a call
    only on exit status 2: a guard that fails or cannot start then refuses rather than letting the
@@ -371,6 +381,48 @@ If you set `XDG_STATE_HOME`, add deny rules for that folder as well. The hook wo
 command's words, so a command that reaches the folder without naming it (a `find` over your home
 folder, say) is not caught. Claude Code's sandbox (`sandbox.filesystem.denyRead`) is what closes
 that. None of this stops you from reading your own transcripts.
+
+## Resuming a session
+
+`angreal sessions` lists the saved sessions in the transcript folder, newest first. Each line
+gives the session's id (its transcript's file name without `.jsonl`), when it started in local
+time, the model it ran on, the opening of its first message and how many messages it holds. A file
+in the folder that is not a readable angreal transcript is listed as `unreadable`, with the reason,
+and a transcript with a damaged entry is marked `damaged at line N`. A transcript whose file name
+does not end in `.jsonl` is shown with the command that resumes it by its location. Listing needs neither the
+settings file nor the model server.
+
+`angreal resume ID` carries on a session, named by its id from the list. `angreal resume PATH`
+takes a transcript's location instead: any argument with a `/` in it or ending in `.jsonl`, taken
+from the folder angreal is started in when it is relative. The model is sent the earlier
+conversation as it was recorded, each message with its role: a tool result from the transcript
+stays a tool result, so a file or web page read earlier is never turned into your words or into
+system text. Before the first prompt angreal says which transcript it loaded and how many messages,
+and also:
+
+- **No recorded tool call is run again.** A call the transcript shows with no result (a session
+  ended mid-call) is answered with a result saying it was not run again, and angreal tells you how
+  many there were.
+- **What the session may do comes from the current settings.** Tools, permissions, readable and
+  writable folders, limits and the system prompt are the settings', never the transcript's. A tool
+  the settings do not enable is refused, even if the model used it earlier. If the transcript's
+  system prompt differs, angreal says which one is in force.
+- **A different model is told.** If the transcript was recorded with another model than the
+  settings name, angreal says so and carries on with the settings' model. With no model in the
+  settings, it says so unless the server lists just the one model the transcript was recorded with.
+- **A damaged transcript is told.** If an entry is damaged or cut off, angreal names its line and
+  loads only the entries before it. An id or location that does not exist, cannot be read, or is
+  not an angreal transcript is refused with a message saying which, and no session starts.
+
+Text taken from a transcript, in the list or while resuming, has control characters and terminal
+escapes shown as escapes. Listing and resuming only read a transcript: it is never changed, moved
+or deleted. A resumed session is saved as a new transcript whose first line names the one it
+carries on (`resumed_from`) and which starts with the loaded conversation, so it can itself be
+resumed. With transcripts turned off, a session can still be resumed and nothing new is written.
+
+A resumed conversation is as long as the saved one, so it can start out past `limits.token_budget`
+(see "Long conversations"); angreal warns after the first reply. Ollama may drop the oldest part of
+a prompt longer than the model's context without an error.
 
 ## Reading the audit log
 
