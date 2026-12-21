@@ -79,6 +79,29 @@ class Guard(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertRefused("Bash", {"command": command}, cwd=cwd)
 
+    def test_angreal_commands_that_print_transcripts_are_refused(self):
+        for command in [
+            "angreal sessions",
+            "./angreal sessions",
+            "/usr/local/bin/angreal resume 20261221T150000Z-1-abcd",
+            "go build ./cmd/angreal && ./angreal sessions | head",
+            "go run ./cmd/angreal resume x",
+            "XDG_CONFIG_HOME=/tmp/c angreal sessions",
+            "'angreal' \"resume\" x",
+            "true; Angreal Sessions",
+            "env angreal sessions",
+            "env -i HOME=/x angreal sessions",
+            "time angreal resume x",
+            "nohup ./angreal sessions &",
+            "nice -n 10 angreal sessions",
+            "sh -c 'angreal sessions'",
+            "go run ./cmd/angreal/ sessions",
+            "go run . resume x",
+            "go run -race ./cmd/angreal sessions",
+        ]:
+            with self.subTest(command=command):
+                self.assertRefused("Bash", {"command": command})
+
     def test_any_failure_of_the_guard_refuses(self):
         # Claude Code blocks only on exit 2: an exception must not exit 1.
         r = self.run_guard("Bash", "cat x")  # tool_input that is not an object
@@ -129,6 +152,11 @@ class Guard(unittest.TestCase):
             "ls ~ ~/Projects",
             "ls *.go internal/*",
             "echo {a,b}",
+            "./angreal",
+            "go run ./cmd/angreal",
+            "go test -run TestSessions ./cmd/angreal",
+            'git commit -m "Let angreal resume a saved session"',
+            "grep -n 'angreal sessions' README.md",
         ]:
             with self.subTest(command=command):
                 self.assertAllowed("Bash", {"command": command})
