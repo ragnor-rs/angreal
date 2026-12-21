@@ -177,6 +177,8 @@ func TestInvalidSettingsAreRefusedNamingTheEntry(t *testing.T) {
 		"transcripts as text":         {"[transcripts]\nenabled = \"no\"", `"transcripts.enabled"`},
 		"transcripts as bool":         {"transcripts = false", `"transcripts"`},
 		"derived dir key":             {"TranscriptDir = \"/tmp\"", `"TranscriptDir"`},
+		"markdown typo":               {"[display]\nmarkdwon = false", `"display.markdwon"`},
+		"markdown as text":            {"[display]\nmarkdown = \"no\"", `"display.markdown"`},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -245,6 +247,26 @@ func TestUnreadableSettingsFileIsAnErrorNotDefaults(t *testing.T) {
 	}
 	if _, _, err := Load(env); err == nil {
 		t.Fatal("a settings path that cannot be read must not fall back to the defaults")
+	}
+}
+
+func TestMarkdownSetting(t *testing.T) {
+	env, _ := testEnv(t)
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Display.Markdown {
+		t.Error("defaults: display.markdown is off, want on")
+	}
+	env, path := testEnv(t)
+	writeSettings(t, path, "[display]\nmarkdown = false\n")
+	s, _, err = Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Display.Markdown {
+		t.Error("markdown = false loaded as on")
 	}
 }
 

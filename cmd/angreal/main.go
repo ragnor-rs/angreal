@@ -32,7 +32,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "angreal takes no arguments; its settings live in", settingsHint())
 		os.Exit(2)
 	}
-	if err := run(os.Stdin, os.Stdout); err != nil {
+	if err := run(os.Stdin, os.Stdout, isTerminal(os.Stdout)); err != nil {
 		fmt.Fprintln(os.Stderr, "angreal:", err)
 		os.Exit(1)
 	}
@@ -46,7 +46,9 @@ func settingsHint() string {
 	return config.Path(env)
 }
 
-func run(stdin io.Reader, stdout io.Writer) error {
+// run is a whole session. terminal says whether stdout is a terminal, which
+// decides whether reasoning is dimmed and answers are rendered.
+func run(stdin io.Reader, stdout io.Writer, terminal bool) error {
 	env, err := config.ProcessEnv()
 	if err != nil {
 		return err
@@ -122,12 +124,15 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	transcriptFailed := false
 
 	in := newLineReader(stdin)
-	printer := &chunkPrinter{w: stdout, terminal: isTerminal(stdout), hide: settings.Display.Reasoning == "hidden"}
+	printer := &chunkPrinter{w: stdout, terminal: terminal, hide: settings.Display.Reasoning == "hidden"}
+	if terminal && settings.Display.Markdown {
+		printer.md = &mdRenderer{w: stdout}
+	}
 	agent := &loop.Agent{
 		Backend:    client,
 		Model:      settings.Model,
 		Tools:      tools,
-		Confirm:    &terminalConfirmer{in: in, out: stdout},
+		Confirm:    &terminalConfirmer{in: in, out: stdout, flush: printer.End},
 		Log:        log,
 		Transcript: record,
 		Limits: loop.Limits{
@@ -143,7 +148,7 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	}
 	agent.SetSystemPrompt(settings.SystemPrompt)
 
-	banner(stdout, settings, from, transcriptLine)
+	banner(stdout, settings, from, transcriptLine, terminal)
 	// The system prompt is the transcript's first message: a failure on it
 	// is told before the first prompt.
 	transcriptFailed = transcriptNotice(stdout, record, transcriptFailed)
@@ -205,7 +210,7 @@ func transcriptNotice(w io.Writer, record *transcript.Writer, told bool) bool {
 	return true
 }
 
-func banner(w io.Writer, s *config.Settings, from, transcriptLine string) {
+func banner(w io.Writer, s *config.Settings, from, transcriptLine string, terminal bool) {
 	source := "built-in defaults (no settings file)"
 	if from != "" {
 		source = from
@@ -226,9 +231,21 @@ func banner(w io.Writer, s *config.Settings, from, transcriptLine string) {
 	default:
 		search = "through " + s.WebSearch.URL
 	}
-	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nsystem prompt: %s\nreadable: %s\nwritable: %s\nweb search: %s\naudit log: %s\ntranscript: %s\nreasoning: %s, %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
+	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nsystem prompt: %s\nreadable: %s\nwritable: %s\nweb search: %s\naudit log: %s\ntranscript: %s\nreasoning: %s, %s\nmarkdown: %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
 		model, s.Backend.URL, source, promptSource(s), listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), search, s.LogFile,
-		transcriptLine, effort, s.Display.Reasoning, s.Limits.TokenBudget)
+		transcriptLine, effort, s.Display.Reasoning, markdownLine(s, terminal), s.Limits.TokenBudget)
+}
+
+// markdownLine says whether answers are rendered, and if not, why not.
+func markdownLine(s *config.Settings, terminal bool) string {
+	switch {
+	case !s.Display.Markdown:
+		return "not rendered (display.markdown = false in the settings)"
+	case !terminal:
+		return "not rendered (output is not a terminal)"
+	default:
+		return "rendered"
+	}
 }
 
 // promptSource says where the system prompt in force came from.
@@ -272,17 +289,22 @@ func listOrNone(paths []string) string {
 // a long silence is not taken for a hang. Only chunks the backend marks as
 // reasoning are set apart: reasoning streamed with no opening tag is not known
 // for reasoning until its closing tag, so it reaches here as answer text.
-// Everything printed came from the model, so all of it is made visible.
+// Everything printed came from the model, so all of it is made visible. With
+// md set, answer text is rendered as Markdown; reasoning never is.
 type chunkPrinter struct {
 	w           io.Writer
 	terminal    bool
 	hide        bool
+	md          *mdRenderer
 	inReasoning bool
 }
 
 func (p *chunkPrinter) Print(c llm.Chunk) {
 	if c.Reasoning != p.inReasoning {
 		p.inReasoning = c.Reasoning
+		if p.inReasoning && p.md != nil {
+			p.md.end()
+		}
 		switch {
 		case p.inReasoning && p.terminal && p.hide:
 			_, _ = io.WriteString(p.w, "\x1b[2m"+thinkingSign)
@@ -303,16 +325,24 @@ func (p *chunkPrinter) Print(c llm.Chunk) {
 	if p.inReasoning && p.hide {
 		return
 	}
+	if !p.inReasoning && p.md != nil {
+		p.md.write(c.Text)
+		return
+	}
 	_, _ = io.WriteString(p.w, visible(c.Text))
 }
 
 // thinkingSign stands in for hidden reasoning.
 const thinkingSign = "[thinking…]"
 
-// End closes reasoning a reply stopped in, so nothing after it is dimmed.
+// End closes reasoning a reply stopped in, so nothing after it is dimmed, and
+// shows the rest of a rendered answer with every style and block closed.
 func (p *chunkPrinter) End() {
 	if p.inReasoning {
 		p.Print(llm.Chunk{})
+	}
+	if p.md != nil {
+		p.md.end()
 	}
 }
 
@@ -375,13 +405,18 @@ func (lr *lineReader) next(ctx context.Context) (string, error) {
 
 // terminalConfirmer asks on the terminal. Only "y" or "yes" allows the call;
 // anything else, end of input included, declines it, and a cancelled turn
-// stops the question.
+// stops the question. flush, when set, finishes what the reply printed before
+// the question, so the question is not dimmed or styled.
 type terminalConfirmer struct {
-	in  *lineReader
-	out io.Writer
+	in    *lineReader
+	out   io.Writer
+	flush func()
 }
 
 func (c *terminalConfirmer) Confirm(ctx context.Context, tool string, args json.RawMessage, preview string) (bool, error) {
+	if c.flush != nil {
+		c.flush()
+	}
 	// A tool's preview says what the call would do, in place of the raw
 	// arguments: for a write, a diff rather than the content twice over.
 	if preview != "" {
