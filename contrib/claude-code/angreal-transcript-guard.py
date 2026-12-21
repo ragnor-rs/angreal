@@ -15,6 +15,9 @@ is not covered at all, so this hook refuses:
   ~, braces, globs, relative to the working folder), is a path inside
   angreal's state folder or a folder below the home folder that holds it;
 - a shell command run from inside angreal's state folder;
+- a shell command that runs `angreal sessions` or `angreal resume`, which
+  print text from transcripts: the first message of each session, and the
+  notices of the one resumed;
 - a Read, Grep, Glob or NotebookEdit call whose path is inside the transcript
   folder, or whose search root holds it.
 
@@ -89,6 +92,22 @@ def named_in_text(text):
     return None
 
 
+# angreal run as `angreal sessions` or `angreal resume`, by any path or through
+# `go run`, at the start of a command or after a shell separator, with
+# variable assignments before it.
+RUNS_ANGREAL = re.compile(
+    r"(?:^|[;&|(\n]|\bgo\s+run)\s*(?:[a-z_][a-z0-9_]*=\S*\s+)*(?:\S*/)?angreal\s+(?:sessions|resume)\b"
+)
+
+
+def runs_angreal_on_transcripts(text):
+    """The reason text runs an angreal command that prints transcript text,
+    or None."""
+    if RUNS_ANGREAL.search(normalise(text)):
+        return "it runs angreal sessions or angreal resume, which print text from transcripts"
+    return None
+
+
 MAX_EXPANSIONS = 1000
 
 
@@ -140,7 +159,7 @@ def refusal_for_bash(tool_input, cwd):
         return "the command could not be read"
     if cwd and any(within(cwd, d) for d in state_dirs()):
         return "it runs inside angreal's state folder"
-    reason = named_in_text(command)
+    reason = named_in_text(command) or runs_angreal_on_transcripts(command)
     if reason:
         return reason
     for path in shell_paths(command, cwd or os.getcwd()):

@@ -57,7 +57,7 @@ func sessionIn(t *testing.T, url, extra string, input ...string) (string, string
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	if err := run(strings.NewReader(strings.Join(input, "\n")+"\n"), &out); err != nil {
+	if err := run(nil, strings.NewReader(strings.Join(input, "\n")+"\n"), &out); err != nil {
 		t.Fatal(err)
 	}
 	return out.String(), state
@@ -155,7 +155,7 @@ func TestATranscriptThatCannotBeCreatedIsToldAndTheSessionGoesOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	if err := run(strings.NewReader("look around\n"), &out); err != nil {
+	if err := run(nil, strings.NewReader("look around\n"), &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "this session is not being recorded]") ||
