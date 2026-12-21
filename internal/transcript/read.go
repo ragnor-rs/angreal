@@ -45,6 +45,10 @@ type Session struct {
 	Messages []llm.Message
 	// Unanswered counts the calls given a NotRunResult.
 	Unanswered int
+	// SummaryTurns is how many turns the summary that opens Messages stands
+	// for, where the transcript's last compaction left one there; 0 where
+	// Messages opens with no summary.
+	SummaryTurns int
 	// Problem is the first damaged entry, where there is one: nothing from
 	// it on is in Messages.
 	Problem *Problem
@@ -102,6 +106,10 @@ type entryIn struct {
 	Tool         string      `json:"tool"`
 	ToolCallID   string      `json:"tool_call_id"`
 	Truncated    bool        `json:"truncated"`
+	// A compaction entry's own fields.
+	ReplacedMessages *int     `json:"replaced_messages"`
+	ReplacedTurns    *int     `json:"replaced_turns"`
+	SummaryRole      llm.Role `json:"summary_role"`
 }
 
 // Load reads the transcript at path. It only reads: the file and its folder
@@ -196,6 +204,8 @@ func (b *builder) add(raw []byte) string {
 		return "" // a decision: the message after it carries the result
 	case TypeSession:
 		return "a second session entry"
+	case TypeCompaction:
+		return b.compact(e)
 	case TypeMessage:
 	default:
 		return fmt.Sprintf("an entry of unknown type %q", e.Type)
@@ -239,6 +249,31 @@ func (b *builder) add(raw []byte) string {
 		return fmt.Sprintf("a message with unknown role %q", e.Role)
 	}
 	b.s.Messages = append(b.s.Messages, m)
+	return ""
+}
+
+// compact applies a compaction entry: the conversation becomes the summary
+// followed by every message after the first ReplacedMessages, so a resumed
+// session carries on the conversation the model was last sent. The replaced
+// messages are still in the transcript above the entry.
+func (b *builder) compact(e entryIn) string {
+	b.answerOpen()
+	msgs := b.s.Messages
+	switch {
+	case e.ReplacedMessages == nil || e.ReplacedTurns == nil:
+		return "a compaction with no replaced_messages or replaced_turns"
+	case e.SummaryRole != llm.RoleAssistant:
+		return fmt.Sprintf("a compaction whose summary has role %q, not assistant", e.SummaryRole)
+	case *e.ReplacedTurns <= 0:
+		return fmt.Sprintf("a compaction standing for %d turns", *e.ReplacedTurns)
+	case *e.ReplacedMessages < 0 || *e.ReplacedMessages > len(msgs):
+		return fmt.Sprintf("a compaction replacing %d messages of the %d before it", *e.ReplacedMessages, len(msgs))
+	case *e.ReplacedMessages < len(msgs) && msgs[*e.ReplacedMessages].Role != llm.RoleUser:
+		return "a compaction whose cut does not fall just before a user message"
+	}
+	kept := msgs[*e.ReplacedMessages:]
+	b.s.Messages = append([]llm.Message{{Role: llm.RoleAssistant, Content: e.Content}}, kept...)
+	b.s.SummaryTurns = *e.ReplacedTurns
 	return ""
 }
 

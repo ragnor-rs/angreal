@@ -341,7 +341,8 @@ line (`"role": "angreal"`) records that the oldest `replaced_messages` messages 
 prompt, making up `replaced_turns` turns, were replaced by the summary in `content`, sent as a
 message of the role in `summary_role`. The count is of the conversation as it stood then, so after
 an earlier compaction it starts with that compaction's summary. The messages it replaced stay in
-the transcript above it.
+the transcript above it. A resumed session that carried a summary over records it as a compaction
+replacing no messages, before the rest of the loaded conversation.
 Every line has a `time` and says which `role` or `tool` it belongs to. Model reasoning is not recorded: it is never part of the
 conversation the model is sent.
 
@@ -395,7 +396,9 @@ takes a transcript's location instead: any argument with a `/` in it or ending i
 from the folder angreal is started in when it is relative. The model is sent the earlier
 conversation as it was recorded, each message with its role: a tool result from the transcript
 stays a tool result, so a file or web page read earlier is never turned into your words or into
-system text. Before the first prompt angreal says which transcript it loaded and how many messages,
+system text. Where the session was compacted, the model is sent the conversation as the latest
+compaction left it, the summary and the turns kept after it; the turns the summary replaced stay in
+the transcript but are not sent. Before the first prompt angreal says which transcript it loaded and how many messages,
 and also:
 
 - **No recorded tool call is run again.** A call the transcript shows with no result (a session

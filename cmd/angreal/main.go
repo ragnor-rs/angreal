@@ -198,7 +198,7 @@ func runSession(stdin io.Reader, stdout io.Writer, resume string) error {
 	}
 	agent.SetSystemPrompt(settings.SystemPrompt)
 	if resumed != nil {
-		agent.Load(resumed.Messages)
+		agent.Load(resumed.Messages, resumed.SummaryTurns)
 	}
 
 	banner(stdout, settings, from, transcriptLine)

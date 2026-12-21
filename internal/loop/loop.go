@@ -99,7 +99,18 @@ func (a *Agent) SetSystemPrompt(prompt string) {
 // recorded in the transcript. Nothing in them runs, tool calls included: only
 // a call in a new reply is ever run, and it goes through Tools as it stands.
 // Call it after SetSystemPrompt. The size stays unknown until the next reply.
-func (a *Agent) Load(msgs []llm.Message) {
+//
+// summaryTurns is how many turns msgs[0] stands for where it is the summary
+// an earlier compaction left, and 0 otherwise. Such a summary is recorded as
+// a compaction replacing no messages, so this session's transcript says what
+// it stands for too.
+func (a *Agent) Load(msgs []llm.Message, summaryTurns int) {
+	if summaryTurns > 0 && len(msgs) > 0 {
+		a.history = append(a.history, msgs[0])
+		a.Transcript.Compaction(0, summaryTurns, msgs[0])
+		a.summarised = summaryTurns
+		msgs = msgs[1:]
+	}
 	for _, m := range msgs {
 		a.record(m)
 	}
