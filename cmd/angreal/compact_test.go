@@ -103,7 +103,7 @@ func compactSession(t *testing.T, url, extra, input string) (string, string) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	if err := run(nil, strings.NewReader(input), &out); err != nil {
+	if err := run(nil, strings.NewReader(input), &out, false); err != nil {
 		t.Fatal(err)
 	}
 	return out.String(), filepath.Join(dir, "state", "angreal")
@@ -263,7 +263,7 @@ func TestACompactedSessionResumesAsTheModelWasLastSentIt(t *testing.T) {
 	}
 
 	var out strings.Builder
-	if err := run([]string{"resume", first[0]}, strings.NewReader("q6\n"), &out); err != nil {
+	if err := run([]string{"resume", first[0]}, strings.NewReader("q6\n"), &out, false); err != nil {
 		t.Fatal(err)
 	}
 	next := sent(server.requests[len(server.requests)-1])

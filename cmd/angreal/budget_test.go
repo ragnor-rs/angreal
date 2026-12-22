@@ -72,7 +72,7 @@ func session(t *testing.T, url string, budget int, input ...string) string {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	if err := run(nil, strings.NewReader(strings.Join(input, "\n")+"\n"), &out); err != nil {
+	if err := run(nil, strings.NewReader(strings.Join(input, "\n")+"\n"), &out, false); err != nil {
 		t.Fatal(err)
 	}
 	return out.String()

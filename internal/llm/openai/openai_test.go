@@ -145,6 +145,25 @@ func TestUntaggedReasoningIsKeptOutOfTheAnswer(t *testing.T) {
 	}
 }
 
+func TestEndOfUntaggedReasoningIsMarked(t *testing.T) {
+	srv := serve(t, sse(delta("```thinking"), delta("</think>"), delta("Done. A later </think> stays."), `[DONE]`), nil)
+	var chunks []llm.Chunk
+	if _, err := New(srv.URL+"/v1", Sampling{}).Chat(t.Context(), llm.Request{}, func(c llm.Chunk) {
+		chunks = append(chunks, c)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var marked []string
+	for _, c := range chunks {
+		if c.ReasoningEnded {
+			marked = append(marked, c.Text)
+		}
+	}
+	if len(marked) != 1 || marked[0] != "\n" {
+		t.Errorf("chunks = %+v, want exactly one marking where the reasoning ended", chunks)
+	}
+}
+
 func TestPlainAnswerIsUntouched(t *testing.T) {
 	msg, answer, thought := chat(t, delta("<b>not"), delta(" a tag</b>"), `[DONE]`)
 	if msg.Content != "<b>not a tag</b>" || answer != msg.Content || thought != "" {

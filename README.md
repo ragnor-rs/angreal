@@ -19,9 +19,11 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   the model. How hard the model reasons, including not at all, is a setting. Reasoning is known
   as such when the server sends it in a field of its own (as `mlx_lm.server` does) or opens it
   with `<think>`; reasoning streamed after a `<think>` the chat template left in the prompt is
-  only known once `</think>` arrives, so it is shown as plain text up to there, then dropped
+  only known once `</think>` arrives, so it is shown as answer text up to there, then dropped
   from what is sent back. A reply the server cut off at
   `max_tokens` is reported as cut off, and any tool call in it is not run.
+- Shows the model's Markdown answers as formatted text on a terminal, line by line as they
+  stream (see [How answers are shown](#how-answers-are-shown)).
 - Lets the model call tools. Today: `read_file`, `list_dir`, `search_files`, `jq`,
   `write_file` (see [Letting the model write files](#letting-the-model-write-files)),
   `web_search` (see [Web search](#web-search)) and `fetch_url` (off unless you enable it; see below).
@@ -162,6 +164,7 @@ token_budget = 32768           # conversation size past which you are warned and
 
 [display]
 reasoning = "dimmed"           # or "hidden": a [thinking…] sign instead of the reasoning
+markdown = true                # false: answers are printed as written, even on a terminal
 
 [transcripts]
 enabled = true                 # false: no transcript is written (the audit log stays on)
@@ -181,6 +184,50 @@ enabled = ["read_file", "list_dir", "search_files", "jq"]   # add "web_search" t
 # Override a tool's default permission: "auto", "confirm" or "deny".
 # list_dir = "confirm"
 ```
+
+## How answers are shown
+
+On a terminal, angreal renders the Markdown in the model's answers. Each line is shown as soon as
+the model finishes it, and the text after the last line break is shown when the reply ends. Styling
+uses bold, italic, underline and dim, never colours, so it reads on light and dark backgrounds.
+Lines break where the model broke them.
+
+| Markdown | Shown as |
+|---|---|
+| `# Heading` to `###### Heading`, with or without closing `#`s | bold; a level-1 heading is also underlined |
+| `**bold**`, `*emphasis*` or `_emphasis_`, `***both***` | bold, italic, bold italic |
+| `` `code` `` | dim |
+| a fenced code block (```` ``` ```` or `~~~`) | dim, each line exactly as written, fence lines included |
+| `- item`, `* item`, `+ item` | `• item`, with its indentation kept |
+| `1. item`, `1) item` | as written: the model's own numbers are kept |
+| `> quote` | `│ quote` |
+| `[text](target)` | the text underlined, then the target in parentheses: `text (target)` |
+
+Everything else is shown as written, character for character: tables (any line holding a `|`
+outside code), images, horizontal rules, the `===` or `---` line under a heading written that way,
+raw HTML, strikethrough, footnotes and link definitions, task-list items (`- [ ]`), and indented
+code blocks. The text line of a heading underlined with `===` or `---` is shown when it ends, before
+the underline arrives, so it is shown like any other line: plain text stays as written, and bold or
+emphasis in it is rendered.
+An `*`, `_` or backtick that does not open and close a construct on the same line is shown as
+written, and `_` inside a word (`snake_case_name`) never starts emphasis. A backslash before a
+punctuation character (`\*`, `\_`, `` \` ``, `\#`) shows that character literally.
+
+A link's target is always printed, as text, so a link whose text names one place cannot hide that
+it points to another. Control characters and escape sequences in an answer are shown written out
+(`\x1b`) wherever they appear, so an answer cannot move the cursor, change colours or hide text;
+the only escape sequences angreal writes are its own styling, which is reset at the end of every
+line. Reasoning the server marks as such is never rendered: it is dimmed or hidden as
+`display.reasoning` says. Reasoning streamed after a `<think>` the chat template left in the prompt
+is only known as reasoning once `</think>` arrives, so up to there it is shown, and rendered, as
+answer text; at `</think>` every block it opened is closed, so the answer starts with none carried
+over.
+
+When the output is not a terminal (piped or redirected to a file), answers are printed exactly as
+the model wrote them. Rendering only changes what is shown: the conversation sent back to the model
+and the transcript keep the model's raw text. To print answers as written on a terminal too, set
+`markdown = false` under `[display]` in the settings. The start banner's `markdown:` line says
+whether answers are rendered, and if not, why not.
 
 ## The system prompt
 

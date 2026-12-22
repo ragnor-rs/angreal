@@ -182,6 +182,8 @@ func TestInvalidSettingsAreRefusedNamingTheEntry(t *testing.T) {
 		"fractional kept turns":       {"[compaction]\nkeep_turns = 2.5", `"compaction.keep_turns"`},
 		"kept turns as text":          {"[compaction]\nkeep_turns = \"4\"", `"compaction.keep_turns"`},
 		"kept turns as bool":          {"[compaction]\nkeep_turns = true", `"compaction.keep_turns"`},
+		"markdown typo":               {"[display]\nmarkdwon = false", `"display.markdwon"`},
+		"markdown as text":            {"[display]\nmarkdown = \"no\"", `"display.markdown"`},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -268,6 +270,26 @@ func TestUnreadableSettingsFileIsAnErrorNotDefaults(t *testing.T) {
 	}
 	if _, _, err := Load(env); err == nil {
 		t.Fatal("a settings path that cannot be read must not fall back to the defaults")
+	}
+}
+
+func TestMarkdownSetting(t *testing.T) {
+	env, _ := testEnv(t)
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Display.Markdown {
+		t.Error("defaults: display.markdown is off, want on")
+	}
+	env, path := testEnv(t)
+	writeSettings(t, path, "[display]\nmarkdown = false\n")
+	s, _, err = Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Display.Markdown {
+		t.Error("markdown = false loaded as on")
 	}
 }
 

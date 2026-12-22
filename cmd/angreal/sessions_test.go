@@ -15,7 +15,7 @@ import (
 func listed(t *testing.T) string {
 	t.Helper()
 	var out strings.Builder
-	if err := run([]string{"sessions"}, strings.NewReader(""), &out); err != nil {
+	if err := run([]string{"sessions"}, strings.NewReader(""), &out, false); err != nil {
 		t.Fatal(err)
 	}
 	return out.String()

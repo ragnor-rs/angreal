@@ -279,7 +279,7 @@ func (c *content) write(text string) {
 			c.emit(c.pending[:i], false)
 			c.answer.Reset()
 			if c.onChunk != nil {
-				c.onChunk(llm.Chunk{Text: "\n"})
+				c.onChunk(llm.Chunk{Text: "\n", ReasoningEnded: true})
 			}
 		}
 		c.inThink, c.closed = false, true
