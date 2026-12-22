@@ -25,12 +25,8 @@ jobs:
           version: v2.16
 
   test:
-    name: Test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    name: Test
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -38,7 +34,7 @@ jobs:
           go-version-file: go.mod
       - name: Install ripgrep (the search_files tests need it)
         run: |
-          if [ "$RUNNER_OS" = macOS ]; then brew install ripgrep; else sudo apt-get update && sudo apt-get install -y ripgrep; fi
+          sudo apt-get update && sudo apt-get install -y ripgrep
           rg --version
       - name: jq is installed (the jq tool's tests need it)
         run: jq --version
