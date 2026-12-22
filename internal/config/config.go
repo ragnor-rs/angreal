@@ -79,6 +79,9 @@ type Display struct {
 	// Reasoning is "dimmed" (shown set apart from the answer) or "hidden"
 	// (replaced by a sign that the model is thinking).
 	Reasoning string `toml:"reasoning"`
+	// Markdown renders the model's answers as formatted text when output is
+	// a terminal. Off, or off a terminal, answers are printed as written.
+	Markdown bool `toml:"markdown"`
 }
 
 // The values reasoning settings accept.
@@ -151,7 +154,7 @@ func Defaults() Settings {
 			TokenBudget:         32768,
 		},
 		Tools:       Tools{Enabled: []string{"read_file", "list_dir", "search_files", "jq"}},
-		Display:     Display{Reasoning: "dimmed"},
+		Display:     Display{Reasoning: "dimmed", Markdown: true},
 		Transcripts: Transcripts{Enabled: true},
 	}
 }
