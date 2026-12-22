@@ -429,7 +429,8 @@ in any project:
    refuses `angreal sessions`, `angreal resume` and `angreal memory`, which print text from
    transcripts and memory. A path
    written as a glob, with braces or through a variable is expanded as the shell would expand it
-   before it is checked. The hook command ends in `|| exit 2`, because Claude Code blocks a call
+   before it is checked. A bracket with a backwards range, such as `[ABC-809]`, matches no character,
+   as in the shell, so a commit message carrying such a reference is not refused. The hook command ends in `|| exit 2`, because Claude Code blocks a call
    only on exit status 2: a guard that fails or cannot start then refuses rather than letting the
    call through.
 
