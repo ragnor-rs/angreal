@@ -16,6 +16,8 @@ const usage = `usage:
   angreal                  start a new session
   angreal sessions         list the saved sessions, newest first
   angreal resume ID|PATH   carry on a saved session, named by its id or its transcript's location
+  angreal memory list      show the notes memory holds
+  angreal memory forget ID remove the note with that id
 `
 
 // usageError is a command line angreal does not take; main exits 2 on it.

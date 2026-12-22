@@ -69,6 +69,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer, terminal bool) error 
 			return usageError{"resume takes one session id or transcript location"}
 		}
 		return runSession(stdin, stdout, rest[0], terminal)
+	case "memory":
+		return memoryCommand(args[1:], stdout)
 	case "-h", "-help", "--help", "help":
 		_, _ = io.WriteString(stdout, usage)
 		return nil
@@ -123,6 +125,7 @@ func runSession(stdin io.Reader, stdout io.Writer, resume string, terminal bool)
 	}
 	defer func() { _ = writable.Close() }()
 
+	mem, memoryLine := openMemory(settings)
 	tools, err := terangreal.Build(
 		terangreal.Builtins(terangreal.Env{
 			Readable: readable, Writable: writable,
@@ -130,6 +133,7 @@ func runSession(stdin io.Reader, stdout io.Writer, resume string, terminal bool)
 			MaxOutputBytes: settings.Limits.MaxToolOutputBytes,
 			SearXNGURL:     settings.WebSearch.URL,
 			MaxFetchBytes:  settings.Limits.MaxFetchBytes,
+			Memory:         mem,
 		}),
 		settings.Tools.Enabled, settings.Tools.Permissions)
 	if err != nil {
@@ -157,12 +161,13 @@ func runSession(stdin io.Reader, stdout io.Writer, resume string, terminal bool)
 	// After the server check, so a session that never starts leaves no
 	// transcript behind.
 	var record *transcript.Writer
+	started := time.Now()
 	transcriptLine := "off (transcripts.enabled = false in the settings)"
 	if settings.Transcripts.Enabled {
 		// A resumed session is recorded in a new transcript naming the one it
 		// carries on, which is only ever read.
 		header := transcript.Header{
-			Model: settings.Model, ServerModels: client.Models(), Backend: b.URL, Started: time.Now(),
+			Model: settings.Model, ServerModels: client.Models(), Backend: b.URL, Started: started,
 		}
 		if resumed != nil {
 			header.ResumedFrom = resumed.Path
@@ -205,14 +210,32 @@ func runSession(stdin io.Reader, stdout io.Writer, resume string, terminal bool)
 		OnTool: func(call llm.ToolCall, decision string) {
 			printer.End()
 			_, _ = io.WriteString(stdout, toolLine(call, decision))
+			if mem != nil && (decision == string(terangreal.Auto) || decision == "confirmed") {
+				mem.SawTool(call.Name)
+			}
 		},
 	}
+	var recordPath string
+	if record != nil {
+		recordPath = record.Path()
+	}
+	wireMemory(mem, stdout, printer, sessionName(recordPath, started))
 	agent.SetSystemPrompt(settings.SystemPrompt)
 	if resumed != nil {
 		agent.Load(resumed.Messages, resumed.SummaryTurns)
+		// The resumed conversation's tool results are in this session too, so
+		// a note saved from them names the tools they came from.
+		for _, m := range resumed.Messages {
+			if mem != nil && m.Role == llm.RoleTool {
+				mem.SawTool(m.ToolName)
+			}
+		}
+		if mem != nil && resumed.SummaryTurns > 0 {
+			mem.SawTool(resumedSummary)
+		}
 	}
 
-	banner(stdout, settings, from, transcriptLine, terminal)
+	banner(stdout, settings, from, transcriptLine, memoryLine, terminal)
 	if resumed != nil {
 		resumeNotices(stdout, resumed, settings, client.Models())
 	}
@@ -282,7 +305,7 @@ func transcriptNotice(w io.Writer, record *transcript.Writer, told bool) bool {
 	return true
 }
 
-func banner(w io.Writer, s *config.Settings, from, transcriptLine string, terminal bool) {
+func banner(w io.Writer, s *config.Settings, from, transcriptLine, memoryLine string, terminal bool) {
 	source := "built-in defaults (no settings file)"
 	if from != "" {
 		source = from
@@ -303,9 +326,9 @@ func banner(w io.Writer, s *config.Settings, from, transcriptLine string, termin
 	default:
 		search = "through " + s.WebSearch.URL
 	}
-	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nsystem prompt: %s\nreadable: %s\nwritable: %s\nweb search: %s\naudit log: %s\ntranscript: %s\nreasoning: %s, %s\nmarkdown: %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
+	_, _ = fmt.Fprintf(w, "angreal — %s at %s\nsettings: %s\nsystem prompt: %s\nreadable: %s\nwritable: %s\nweb search: %s\naudit log: %s\ntranscript: %s\nmemory: %s\nreasoning: %s, %s\nmarkdown: %s\ntoken budget: %d\nCtrl-C cancels a turn, Ctrl-D quits.\n",
 		model, s.Backend.URL, source, promptSource(s), listOrNone(s.Paths.Readable), listOrNone(s.Paths.Writable), search, s.LogFile,
-		transcriptLine, effort, s.Display.Reasoning, markdownLine(s, terminal), s.Limits.TokenBudget)
+		transcriptLine, memoryLine, effort, s.Display.Reasoning, markdownLine(s, terminal), s.Limits.TokenBudget)
 }
 
 // markdownLine says whether answers are rendered, and if not, why not.

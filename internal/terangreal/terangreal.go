@@ -72,11 +72,14 @@ type Env struct {
 	SearXNGURL string
 	// MaxFetchBytes caps how much of a fetched response body is read.
 	MaxFetchBytes int64
+	// Memory is the session's memory; nil when memory is off, and then the
+	// remember and recall tools do not exist.
+	Memory *Memory
 }
 
 // Builtins returns every ter'angreal angreal ships, wired to env.
 func Builtins(env Env) []Tool {
-	return []Tool{
+	tools := []Tool{
 		&ReadFile{Roots: env.Readable, MaxBytes: env.MaxReadBytes},
 		&ListDir{Roots: env.Readable},
 		&WriteFile{Roots: env.Writable, MaxBytes: env.MaxWriteBytes},
@@ -85,6 +88,10 @@ func Builtins(env Env) []Tool {
 		&WebSearch{URL: env.SearXNGURL, MaxOutputBytes: env.MaxOutputBytes},
 		&FetchURL{MaxBytes: env.MaxFetchBytes},
 	}
+	if env.Memory != nil {
+		tools = append(tools, &Remember{Memory: env.Memory}, &Recall{Memory: env.Memory})
+	}
+	return tools
 }
 
 type entry struct {

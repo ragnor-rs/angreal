@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""A Claude Code PreToolUse hook that keeps angreal's transcripts from Claude Code.
+"""A Claude Code PreToolUse hook that keeps angreal's transcripts and memory from Claude Code.
 
 angreal saves every session with a local model as a transcript in
-$XDG_STATE_HOME/angreal/transcripts, or ~/.local/state/angreal/transcripts.
-A transcript holds the whole conversation and everything the model read, so
-it must never reach a hosted model. A Read deny rule in Claude Code's settings
+$XDG_STATE_HOME/angreal/transcripts, or ~/.local/state/angreal/transcripts,
+and, with memory on, keeps notes from those sessions in the memory folder
+beside it. Both hold conversation content and what the model read, so they
+must never reach a hosted model. A Read deny rule in Claude Code's settings
 covers its file tools, and Grep and Glob only as a best effort. A shell command
 is not covered at all, so this hook refuses:
 
@@ -17,9 +18,9 @@ is not covered at all, so this hook refuses:
 - a shell command run from inside angreal's state folder;
 - a shell command that runs `angreal sessions` or `angreal resume`, which
   print text from transcripts: the first message of each session, and the
-  notices of the one resumed;
+  notices of the one resumed; or `angreal memory`, which prints notes;
 - a Read, Grep, Glob or NotebookEdit call whose path is inside the transcript
-  folder, or whose search root holds it.
+  or memory folder, or whose search root holds either.
 
 It works on the text of the call, so a command that builds the path from
 pieces it never names (for example a `find` over the home folder) is not
@@ -78,7 +79,7 @@ def named_in_text(text):
     words = set(re.findall(r"[a-z0-9_.-]+", t))
     if "xdg_state_home" in t:
         return "it names XDG_STATE_HOME, which holds angreal's state folder"
-    for fragment in (".local/state", "state/angreal", "angreal/transcripts"):
+    for fragment in (".local/state", "state/angreal", "angreal/transcripts", "angreal/memory"):
         if fragment in t:
             return "it names " + fragment
     for folder in state_dirs():
@@ -87,21 +88,25 @@ def named_in_text(text):
             return "it names " + folder
     if ".local" in words and "state" in words:
         return "it names .local and state, which lead to angreal's state folder"
-    if "angreal" in words and "transcripts" in words and words & {"cd", "pushd"}:
-        return "it changes into a folder and names angreal and transcripts"
+    # The repository's own memory package is not the memory folder, so its
+    # path does not count as naming memory.
+    package_free = set(re.findall(r"[a-z0-9_.-]+", re.sub(r"internal/memory\b", " ", t)))
+    for sub, named in (("transcripts", words), ("memory", package_free)):
+        if "angreal" in named and sub in named and named & {"cd", "pushd"}:
+            return f"it changes into a folder and names angreal and {sub}"
     return None
 
 
-# angreal run as `angreal sessions` or `angreal resume`: by any path, at the
+# angreal run as `angreal sessions`, `angreal resume` or `angreal memory`: by any path, at the
 # start of a command or after a shell separator, behind variable assignments
 # and the wrappers that run the next word (env, time, nohup, a shell's -c and
-# the like) with their options; or `go run` of any package with sessions or
-# resume after it, since the package may be angreal's under any path.
+# the like) with their options; or `go run` of any package with sessions,
+# resume or memory after it, since the package may be angreal's under any path.
 RUNS_ANGREAL = re.compile(
     r"(?:^|[;&|(\n])\s*"
     r"(?:(?:[a-z_][a-z0-9_]*=\S*|env|time|nohup|exec|command|nice|sudo|xargs|(?:ba|z)?sh|-\S+|\d+)\s+)*"
-    r"(?:\S*/)?angreal/?\s+(?:sessions|resume)\b"
-    r"|\bgo\s+run\s+(?:-\S+\s+)*\S+\s+(?:sessions|resume)\b"
+    r"(?:\S*/)?angreal/?\s+(?:sessions|resume|memory)\b"
+    r"|\bgo\s+run\s+(?:-\S+\s+)*\S+\s+(?:sessions|resume|memory)\b"
 )
 
 
@@ -109,7 +114,7 @@ def runs_angreal_on_transcripts(text):
     """The reason text runs an angreal command that prints transcript text,
     or None."""
     if RUNS_ANGREAL.search(normalise(text)):
-        return "it runs angreal sessions or angreal resume, which print text from transcripts"
+        return "it runs angreal sessions, angreal resume or angreal memory, which print text from transcripts or memory"
     return None
 
 
@@ -174,19 +179,22 @@ def refusal_for_bash(tool_input, cwd):
     return None
 
 
+GUARDED = (("transcripts", "transcript folder"), ("memory", "memory folder"))
+
+
 def refusal_for_file_tool(tool_input, cwd):
-    transcripts = [os.path.join(d, "transcripts") for d in state_dirs()]
+    guarded = [(os.path.join(d, sub), what) for d in state_dirs() for sub, what in GUARDED]
     base = cwd or os.getcwd()
     paths = [tool_input.get(k) for k in PATH_KEYS if isinstance(tool_input.get(k), str)]
     if not paths:
         paths = [base]  # Grep and Glob search the working folder by default
     for p in paths:
         full = os.path.join(base, os.path.expanduser(p))
-        for t in transcripts:
-            if within(full, t):
-                return "its path is inside angreal's transcript folder"
-            if within(t, full):
-                return "it searches a folder that holds angreal's transcript folder"
+        for folder, what in guarded:
+            if within(full, folder):
+                return f"its path is inside angreal's {what}"
+            if within(folder, full):
+                return f"it searches a folder that holds angreal's {what}"
     for key in ("pattern", "glob"):
         value = tool_input.get(key)
         if isinstance(value, str):
@@ -217,9 +225,9 @@ def main():
     if reason is None:
         return 0
     print(
-        f"angreal-transcript-guard: refused: {reason}. angreal transcripts "
-        "hold conversations with a local model and are kept from Claude Code; "
-        "a person reads them outside it.",
+        f"angreal-transcript-guard: refused: {reason}. angreal's transcripts "
+        "and memory hold conversations with a local model and are kept from "
+        "Claude Code; a person reads them outside it.",
         file=sys.stderr,
     )
     return 2

@@ -67,6 +67,9 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   (see [Transcripts](#transcripts)).
 - Lists the saved sessions and carries one on where it left off, with the model seeing the earlier
   conversation and no recorded tool call run again (see [Resuming a session](#resuming-a-session)).
+- Remembers notes across sessions when you turn memory on: the model saves short notes you approve,
+  and recalls them by keyword in later sessions. You can list and remove them; they stay on your
+  machine (see [Memory](#memory)).
 
 ## Requirements
 
@@ -102,6 +105,8 @@ confirmation); Ctrl-D quits.
 angreal                  # start a new session
 angreal sessions         # list the saved sessions, newest first
 angreal resume ID|PATH   # carry on a saved session (see "Resuming a session")
+angreal memory list      # show the remembered notes (see "Memory")
+angreal memory forget ID # remove one remembered note
 ```
 
 With no settings file, angreal runs on built-in defaults: the local `mlx_lm.server` and whatever
@@ -171,6 +176,10 @@ enabled = true                 # false: no transcript is written (the audit log 
 
 [compaction]
 keep_turns = 4                 # most recent turns kept word for word when older ones are summarised
+
+[memory]
+enabled = false                # true: add the remember and recall tools (see "Memory" below)
+max_recall_bytes = 4096        # most remembered text one recall returns, in whole notes (at least 3072)
 
 [web_search]
 # The root of the SearXNG instance web_search queries. Required when web_search
@@ -415,13 +424,17 @@ in any project:
 1. Copy `angreal-transcript-guard.py` to `~/.claude/hooks/`.
 2. Merge `settings-snippet.json` into `~/.claude/settings.json`. Its `Read` deny rules cover Claude
    Code's file tools. Its `PreToolUse` hook refuses Read, Grep, Glob and NotebookEdit calls inside
-   the transcript folder, and shell commands (`cat`, `head`, `jq`, `grep`, `cp` and the like) that
+   the transcript or memory folder, and shell commands (`cat`, `head`, `jq`, `grep`, `cp` and the like) that
    name it, the state folder around it, or `XDG_STATE_HOME`, or that run from inside it. It also
-   refuses `angreal sessions` and `angreal resume`, which print text from transcripts. A path
+   refuses `angreal sessions`, `angreal resume` and `angreal memory`, which print text from
+   transcripts and memory. A path
    written as a glob, with braces or through a variable is expanded as the shell would expand it
    before it is checked. The hook command ends in `|| exit 2`, because Claude Code blocks a call
    only on exit status 2: a guard that fails or cannot start then refuses rather than letting the
    call through.
+
+The same hook and deny rules keep Claude Code out of the memory folder (see [Memory](#memory)). If
+you installed them before memory existed, copy the guard and merge the snippet again.
 
 If you set `XDG_STATE_HOME`, add deny rules for that folder as well. The hook works on a
 command's words, so a command that reaches the folder without naming it (a `find` over your home
@@ -473,6 +486,62 @@ A resumed conversation is as long as the saved one, so it can start out past `li
 (see "Long conversations"); angreal warns after the first reply. Ollama may drop the oldest part of
 a prompt longer than the model's context without an error.
 
+## Memory
+
+With `[memory] enabled = true`, the model gets two tools:
+
+- `remember` saves a short note (at most 1024 bytes) for later sessions: a fact about you, a
+  preference, a conclusion. It asks you first, showing the note, who it says the text came from
+  (you, a tool result, or the model itself) and which tools had returned output earlier in the
+  session, including the tools of a resumed conversation (and `summary of earlier turns` where it
+  opens with one, since that summary may restate any tool result it replaced). A note saved after `recall` also names
+  `recall` and the tools the recalled notes were saved after, so a recalled web page's text saved
+  again as "said by you" still shows where it came from. Line breaks in a note are shown written
+  out as `\n`, here and wherever a note is shown, so a note cannot pass for another line. Once
+  saved, angreal prints the note and its id. Set `remember = "auto"` under
+  `[tools.permissions]` to save without asking; each note is still printed.
+- `recall` looks notes up by their words (a word of four letters or more also finds words it
+  begins, and close forms such as "prefers" and "preferences"); with no words it returns the newest
+  notes. It returns at most `max_recall_bytes` of notes, whole notes only, and says how many it
+  left out. The smallest value accepted, 3072, holds the longest note `remember` can save. The result reaches the model as a tool result, headed as recalled memory and not
+  instructions, with each note's source, so text from a file or web page is not passed off as
+  something you said. It is recorded in the transcript like any tool result, and counts toward the
+  conversation size the token budget warning reads.
+
+The model decides when to call `recall`. Its description asks it to at the start of a conversation
+and whenever a question may depend on something said before; a model that does not can be asked
+("what do you remember about me?").
+
+Memory is off by default. With it off, angreal reads nothing from memory, writes nothing to it and
+creates no memory folder. No extra model or server is involved: notes are plain text matched by
+keyword, so a question worded unlike the note can miss it.
+
+Notes are kept in the `memory` folder of angreal's state folder (`memory/memory.jsonl` beside
+`transcripts/`), readable only by you. There is **one memory, shared by every session whatever
+folder angreal is started in**: a note saved in a session over one project can be recalled in a
+session started in another, even though that session cannot read the first project's files.
+**A note can be as sensitive as anything the session read**, since the model can save what a file
+or page said.
+
+```sh
+angreal memory list            # every note: id, when, who it came from, its session, its text
+angreal memory forget 3fa2c1d9 # remove one note by its id
+```
+
+Neither command needs the model server or reads the settings, and both work with memory off.
+`forget` rewrites the memory file without the note, so its text no longer appears in the memory
+folder; a temporary copy left by a `forget` that was killed part-way is removed by the next one. Only you remove notes: the model cannot, and angreal never drops one on its own. The
+transcript and the audit log keep their record of the session that saved or recalled a note;
+forgetting it does not change them. **Resuming such a session sends the forgotten text to the
+model again**, as part of the conversation it carries on: forgetting keeps a note out of every
+later `recall`, not out of a transcript that already recorded it. `forget` says so when it removes
+a note.
+
+If the memory file cannot be read or written, or holds a line angreal cannot read (cut off, say),
+angreal says what failed and where, and the session goes on without memory. A damaged file is left
+exactly as it is; `angreal memory list` shows the notes before the bad line and names it, so you can
+repair it by hand.
+
 ## Reading the audit log
 
 ```sh
@@ -486,7 +555,7 @@ jq 'select(.event == "compaction")' ~/.local/state/angreal/audit.jsonl
 ```sh
 go test -race ./...
 golangci-lint run
-python3 -I -m unittest discover -s contrib/claude-code   # the transcript guard
+python3 -I -m unittest discover -s contrib/claude-code   # the transcript and memory guard
 ```
 
 ## License

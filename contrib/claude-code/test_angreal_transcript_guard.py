@@ -132,6 +132,45 @@ class Guard(unittest.TestCase):
         self.assertRefused("Glob", {"pattern": "~/.local/state/angreal/transcripts/*"})
         self.assertRefused("NotebookEdit", {"notebook_path": f})
 
+    def test_memory_is_guarded_like_the_transcripts(self):
+        memory = os.path.join(os.path.dirname(self.transcripts), "memory")
+        os.makedirs(memory)
+        f = os.path.join(memory, "memory.jsonl")
+        open(f, "w").close()
+        self.assertRefused("Read", {"file_path": f})
+        self.assertRefused("Read", {"file_path": "~/.local/state/angreal/memory/memory.jsonl"})
+        self.assertRefused("Grep", {"pattern": "secret", "path": memory})
+        self.assertRefused("Glob", {"pattern": "*", "path": memory})
+        self.assertRefused("Glob", {"pattern": "**/angreal/memory/*"})
+        self.assertRefused("NotebookEdit", {"notebook_path": f})
+        link = os.path.join(self.project, "notes")
+        os.symlink(memory, link)
+        self.assertRefused("Read", {"file_path": os.path.join(link, "memory.jsonl")})
+        for command in [f"cat {f}", "cat ~/.l*/s*/an*/m*/*.jsonl", "cd ~/.local/state && cat angreal/memory/memory.jsonl"]:
+            with self.subTest(command=command):
+                self.assertRefused("Bash", {"command": command})
+        self.assertRefused("Bash", {"command": "cat *"}, cwd=memory)
+        state = os.path.join(self.home, "st")
+        os.makedirs(os.path.join(state, "angreal", "memory"))
+        env = dict(self.env, XDG_STATE_HOME=state)
+        self.assertRefused("Read", {"file_path": os.path.join(state, "angreal", "memory", "memory.jsonl")}, env=env)
+        self.assertRefused("Bash", {"command": f"cat {state}/angreal/memory/memory.jsonl"}, env=env)
+        for command in [
+            "angreal memory list",
+            "./angreal memory forget 3fa2c1d9",
+            "go run ./cmd/angreal memory list",
+            "env XDG_STATE_HOME=/x angreal memory list | head",
+        ]:
+            with self.subTest(command=command):
+                self.assertRefused("Bash", {"command": command})
+        self.assertAllowed("Read", {"file_path": os.path.join(self.project, "internal", "memory", "memory.go")})
+        self.assertAllowed("Bash", {"command": "go test ./internal/memory"})
+        self.assertAllowed("Bash", {"command": "cd ~/Projects/angreal && go test ./internal/memory/..."})
+        self.assertAllowed("Bash", {"command": "cd /src/angreal && gofumpt -l internal/memory cmd/angreal"})
+        self.assertRefused("Bash", {"command": "cd ~/x/angreal && cat memory/memory.jsonl"})
+        self.assertRefused("Bash", {"command": "cd ~/x/angreal && cat internal/memory memory/memory.jsonl"})
+        self.assertAllowed("Bash", {"command": "grep -n 'angreal memory' README.md"})
+
     def test_a_symlink_into_the_folder_is_refused(self):
         link = os.path.join(self.project, "innocent")
         os.symlink(self.transcripts, link)
