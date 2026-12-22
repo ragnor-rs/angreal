@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -212,6 +213,31 @@ func TestSummarisedSaysWhereTheTurnsCannotBeRead(t *testing.T) {
 				t.Errorf("Summarised = %+v, want what could be read: %+v", got, want)
 			}
 		})
+	}
+}
+
+// A transcript cut before its last compaction still loads an earlier summary,
+// which is not the one that was carried over.
+func TestSummarisedDoesNotTakeAnotherSummaryForTheCarriedOne(t *testing.T) {
+	first := open(t, t.TempDir())
+	turns(first, 1, 1)
+	first.Compaction(2, 1, llm.Message{Role: llm.RoleAssistant, Content: "an earlier gist"})
+	turns(first, 2, 2)
+	first.Compaction(3, 2, summary)
+	from := closed(t, first)
+	second, _ := resumedFrom(t, from, 4)
+	s := load(t, closed(t, second))
+	if got, err := s.Summarised(); err != nil || len(got) != 5 {
+		t.Fatalf("whole: %d messages, %v; want 5", len(got), err)
+	}
+
+	data, err := os.ReadFile(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, from, string(data[:strings.LastIndex(string(data), "\"compaction\"")]))
+	if _, err := s.Summarised(); err == nil || !strings.Contains(err.Error(), from) {
+		t.Errorf("error = %v, want one naming %s", err, from)
 	}
 }
 

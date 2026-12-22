@@ -108,12 +108,15 @@ func forgottenNotices(w io.Writer, r leftOut) {
 		say("the memory file could not be checked: %s; notes not found in it are left out", r.fault)
 	}
 	if n := len(r.notes); n > 0 {
-		say("left out %d %s not in the memory file: %s; the model is told so. The rest is sent as recorded, and messages that repeat a note's words may still carry it",
+		say("left out %d %s not in the memory file: %s; the model is told so",
 			n, plural(n, "note", "notes"), strings.Join(r.notes, ", "))
 	}
 	if n := len(r.summarised); n > 0 {
 		say("the summary of earlier turns is sent as recorded and may still carry %d %s not in the memory file: %s",
 			n, plural(n, "note", "notes"), strings.Join(r.summarised, ", "))
+	}
+	if len(r.notes)+len(r.summarised) > 0 {
+		say("the rest is sent as recorded: messages that repeat a note's words may still carry it")
 	}
 	if r.unread != nil {
 		say("the summary of earlier turns is sent as recorded; whether it carries a forgotten note is not known, since not all the turns it stands for could be read: %s", r.unread)

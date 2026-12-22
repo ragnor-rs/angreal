@@ -102,6 +102,8 @@ func asJSON(t *testing.T, v any) string {
 	return string(b)
 }
 
+const repeats = "messages that repeat a note's words may still carry it"
+
 func gone(id string) string {
 	return "[note " + id + " was removed from memory by the person; its text is left out]"
 }
@@ -157,7 +159,7 @@ func TestAForgottenNoteIsNotSentWhenItsSessionIsResumed(t *testing.T) {
 				t.Errorf("recall = %q, want the statement and %q", last, was)
 			}
 
-			if !strings.Contains(out, "[left out 1 note not in the memory file: "+id+";") || !strings.Contains(out, "may still carry it") {
+			if !strings.Contains(out, "[left out 1 note not in the memory file: "+id+";") || !strings.Contains(out, repeats) {
 				t.Errorf("the note left out is not told:\n%s", out)
 			}
 			if contents(t, path) != before {
@@ -302,8 +304,8 @@ func TestASummaryThatMayHoldAForgottenNoteIsSentAndTold(t *testing.T) {
 	for _, p := range []string{path, next} {
 		srv := &scripted{}
 		out, _ := h.resumeOn(t, srv, "", p)
-		if !strings.Contains(out, told) || strings.Contains(out, "[left out") {
-			t.Errorf("resuming %s: want only %q told:\n%s", p, told, out)
+		if !strings.Contains(out, told) || !strings.Contains(out, repeats) || strings.Contains(out, "[left out") {
+			t.Errorf("resuming %s: want %q and the caveat on messages told, and nothing left out:\n%s", p, told, out)
 		}
 		if !strings.Contains(asJSON(t, srv.requests[0]), "Earlier: the word is marmalade.") {
 			t.Error("the summary was not sent as recorded")
@@ -335,7 +337,36 @@ func TestWordsRepeatingAForgottenNoteAreSentWithTheCaveat(t *testing.T) {
 	if n := strings.Count(asJSON(t, next.requests[0]), "marmalade"); n != 1 {
 		t.Errorf("the word reached the model %d times, want once, in the model's own reply", n)
 	}
-	if !strings.Contains(out, "messages that repeat a note's words may still carry it") {
+	if !strings.Contains(out, repeats) {
 		t.Errorf("the caveat is not told:\n%s", out)
+	}
+}
+
+// A session killed between saving a note and recording the result leaves the
+// call with no id to look up.
+func TestANoteSavedAsTheSessionWasKilledIsSentOnlyWhileInMemory(t *testing.T) {
+	h := newHome(t)
+	e, err := memory.Open(h.memoryDir()).Add(memory.Entry{Text: "the word is marmalade", Source: memory.SourcePerson})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := llm.ToolCall{ID: "c1", Name: "remember", Arguments: json.RawMessage(`{"text":"the word is marmalade","source":"person"}`)}
+	path := saved(t, h.transcripts(), transcript.Header{},
+		llm.Message{Role: llm.RoleUser, Content: "keep this"},
+		llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}})
+
+	srv := &scripted{}
+	out, _ := h.resumeOn(t, srv, "", path)
+	if !strings.Contains(asJSON(t, srv.requests[0]), "marmalade") || strings.Contains(out, "left out") {
+		t.Errorf("a note still in memory was left out:\n%s", out)
+	}
+	h.forget(t, e.ID)
+	srv = &scripted{}
+	out, next := h.resumeOn(t, srv, "", path)
+	if strings.Contains(asJSON(t, srv.requests[0]), "marmalade") || strings.Contains(contents(t, next), "marmalade") {
+		t.Error("the forgotten text was sent or recorded again")
+	}
+	if !strings.Contains(out, "[left out 1 note not in the memory file: unidentified;") {
+		t.Errorf("the note left out is not told:\n%s", out)
 	}
 }

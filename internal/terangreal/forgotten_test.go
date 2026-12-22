@@ -281,6 +281,45 @@ func TestALineOfNoKnownFormIsLeftOut(t *testing.T) {
 	}
 }
 
+// Each closing line is read as one after a forgotten note, and in a result
+// that holds no note at all.
+func TestTheLinesARecallClosesWithStay(t *testing.T) {
+	long := strings.Repeat("tea ", 200)
+	for name, c := range map[string]struct {
+		notes  []string
+		query  string
+		forget bool
+		cap    int
+		want   []string
+	}{
+		"nothing remembered": {nil, "", false, 4096, []string{"(nothing is remembered yet)"}},
+		"nothing matches":    {[]string{"tea"}, "coffee", false, 4096, []string{"(no note matches the query)", "(1 notes did not match the query)"}},
+		"the first too long": {[]string{long}, "tea", false, 900, []string{
+			"(1 matching notes not shown: the first is longer than the 900-byte recall limit, which the settings' memory.max_recall_bytes raises)",
+		}},
+		"more than fit": {[]string{"coffee", long, "tea"}, "tea", true, 900, []string{
+			"(1 more matching notes not shown: over the 900-byte recall limit; a narrower query finds them)", "(1 notes did not match the query)",
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMemory(t, c.cap)
+			var last string
+			for _, text := range c.notes {
+				last = note(t, m, text)
+			}
+			msgs := ask(t, &Recall{Memory: m}, "c1", `{"query":"`+c.query+`"}`)
+			want := recallHeader + strings.Join(c.want, "\n")
+			if c.forget {
+				forget(t, m, last)
+				want = recallHeader + removed(last) + "\n" + strings.Join(c.want, "\n")
+			}
+			if got, _ := CheckNotes(m.Store).LeaveOut(msgs); got[2].Content != want {
+				t.Errorf("got %q\nwant %q\nrecorded %q", got[2].Content, want, msgs[2].Content)
+			}
+		})
+	}
+}
+
 func TestADamagedMemoryFileConfirmsOnlyTheNotesBeforeTheDamage(t *testing.T) {
 	m := newMemory(t, 4096)
 	before, after := note(t, m, "tea"), note(t, m, "marmalade")

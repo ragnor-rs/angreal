@@ -52,9 +52,6 @@ type Session struct {
 	// Replaced is every message this transcript's compactions replaced, in
 	// the order they were replaced: what the summary stands for, never sent.
 	Replaced []llm.Message
-	// SummaryCarried is set where the session began with a summary carried
-	// over from the transcript it resumed, which holds the turns behind it.
-	SummaryCarried bool
 	// Problem is the first damaged entry, where there is one: nothing from
 	// it on is in Messages.
 	Problem *Problem
@@ -62,6 +59,9 @@ type Session struct {
 	// opening is the first user message the transcript records, a turn a
 	// compaction replaced included.
 	opening string
+	// carried is the summary the session began with, where it carried one
+	// over from the transcript it resumed, which holds the turns behind it.
+	carried *string
 }
 
 // Summarised gives the messages the summary that opens Messages stands for,
@@ -72,7 +72,7 @@ type Session struct {
 func (s *Session) Summarised() ([]llm.Message, error) {
 	out := slices.Clone(s.Replaced)
 	visited := []string{filepath.Clean(s.Path)}
-	for at := s; at.SummaryCarried; {
+	for at := s; at.carried != nil; {
 		from := at.Header.ResumedFrom
 		if from == "" {
 			return out, fmt.Errorf("%s does not name the transcript its summary came from", at.Path)
@@ -85,8 +85,10 @@ func (s *Session) Summarised() ([]llm.Message, error) {
 		if err != nil {
 			return out, fmt.Errorf("read %s: %w", from, err)
 		}
-		if earlier.SummaryTurns == 0 {
-			return out, fmt.Errorf("%s holds no summary that can be read", from)
+		// Another summary, or none, means the one carried over cannot be
+		// read there: damage before it stops the load short of it.
+		if earlier.SummaryTurns == 0 || earlier.Messages[0].Content != *at.carried {
+			return out, fmt.Errorf("%s does not hold the summary that can be read in %s", from, at.Path)
 		}
 		out = append(out, earlier.Replaced...)
 		at = earlier
@@ -322,7 +324,7 @@ func (b *builder) compact(e entryIn) string {
 		return "a compaction whose cut does not fall just before a user message"
 	}
 	if *e.ReplacedMessages == 0 {
-		b.s.SummaryCarried = true // only a resumed session records one
+		b.s.carried = &e.Content // only a resumed session records one
 	}
 	b.s.Replaced = append(b.s.Replaced, msgs[:*e.ReplacedMessages]...)
 	kept := msgs[*e.ReplacedMessages:]

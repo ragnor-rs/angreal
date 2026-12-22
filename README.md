@@ -479,8 +479,11 @@ and also:
   of the `recall` result, and the model is told in its place that you removed it. Other notes in
   the same result are sent word for word. angreal names the notes left out by id. This holds with
   memory on or off. If the memory file cannot be read or is damaged, every note that cannot be
-  found in it is left out, the model is told it could not be checked, and angreal says why. What cannot be
-  picked out reliably is sent as recorded: a summary of turns that held the note, and messages,
+  found in it is left out, the model is told it could not be checked, and angreal says why. A
+  `remember` call with no recorded result (a session killed as it saved) may have saved a note
+  whose id is not known: its text is sent only if a note with that text is in memory, and is
+  otherwise left out as the note `unidentified`. What cannot be picked out reliably is
+  sent as recorded: a summary of turns that held the note, and messages,
   yours or the model's, that repeat its words. angreal says when that may be so, and when it
   cannot tell because an earlier transcript behind a summary cannot be read.
 - **A damaged transcript is told.** If an entry is damaged or cut off, angreal names its line and
