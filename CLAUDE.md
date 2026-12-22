@@ -102,10 +102,10 @@ internal/audit/       JSON Lines audit log
 internal/transcript/  JSON Lines session transcript: every message and tool decision, written and read back
 internal/memory/      notes kept across sessions: owner-only JSON Lines store, keyword search
 internal/loop/        the agent loop: permissions, caps, results back to the model
-contrib/claude-code/  the Claude Code hook and settings that keep transcripts and memory from Claude Code
+contrib/claude-code/  the Claude Code hook and settings that keep transcripts, memory and the audit log from Claude Code
 ```
 
-- **Transcripts and memory are never read from Claude Code.** They hold conversations with the local model and everything it read. Tests write them under temp folders only.
+- **Transcripts, memory and the audit log are never read from Claude Code.** They hold conversations with the local model and everything it read. Tests write them under temp folders only.
 
 ## Decisions
 
