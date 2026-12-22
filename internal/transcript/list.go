@@ -19,6 +19,9 @@ type Summary struct {
 	Model    string
 	Opening  string
 	Messages int
+	// SummaryTurns is how many turns the summary a compaction left stands
+	// for; 0 for a session never compacted.
+	SummaryTurns int
 	// Problem is the transcript's first damaged entry, where it has one.
 	Problem *Problem
 	// Err is why the file could not be read as a transcript at all.
@@ -56,7 +59,7 @@ func List(dir string) ([]Summary, error) {
 			continue
 		}
 		sum.Started, sum.Model, sum.Opening = s.Header.Started, s.RecordedModel(), s.Opening()
-		sum.Messages, sum.Problem = len(s.Messages)-s.Unanswered, s.Problem
+		sum.Messages, sum.SummaryTurns, sum.Problem = len(s.Messages)-s.Unanswered, s.SummaryTurns, s.Problem
 		if !s.Header.Started.IsZero() {
 			sum.sortTime = s.Header.Started
 		}

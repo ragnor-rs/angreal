@@ -65,6 +65,9 @@ type Agent struct {
 	size    Size
 	// turns counts Turn calls, and sizeTurn is the one size was taken in.
 	turns, sizeTurn int
+	// summarised is how many turns the summary a compaction left after the
+	// system prompt stands for; 0 when there is none.
+	summarised int
 }
 
 // Size is how many tokens the conversation takes: the latest request's
@@ -85,7 +88,7 @@ func (a *Agent) Size() (Size, bool) {
 
 // SetSystemPrompt starts the conversation over with the given system prompt.
 func (a *Agent) SetSystemPrompt(prompt string) {
-	a.history, a.size = nil, Size{}
+	a.history, a.size, a.summarised = nil, Size{}, 0
 	if prompt != "" {
 		a.record(llm.Message{Role: llm.RoleSystem, Content: prompt})
 	}
@@ -96,7 +99,18 @@ func (a *Agent) SetSystemPrompt(prompt string) {
 // recorded in the transcript. Nothing in them runs, tool calls included: only
 // a call in a new reply is ever run, and it goes through Tools as it stands.
 // Call it after SetSystemPrompt. The size stays unknown until the next reply.
-func (a *Agent) Load(msgs []llm.Message) {
+//
+// summaryTurns is how many turns msgs[0] stands for where it is the summary
+// an earlier compaction left, and 0 otherwise. Such a summary is recorded as
+// a compaction replacing no messages, so this session's transcript says what
+// it stands for too.
+func (a *Agent) Load(msgs []llm.Message, summaryTurns int) {
+	if summaryTurns > 0 && len(msgs) > 0 {
+		a.history = append(a.history, msgs[0])
+		a.Transcript.Compaction(0, summaryTurns, msgs[0])
+		a.summarised = summaryTurns
+		msgs = msgs[1:]
+	}
 	for _, m := range msgs {
 		a.record(m)
 	}
@@ -173,14 +187,20 @@ func (a *Agent) measure(reply llm.Message, specs []llm.ToolSpec) {
 		a.size = Size{Tokens: u.PromptTokens + u.CompletionTokens}
 		return
 	}
-	n := messageBytes(reply)
+	a.size = Size{Tokens: estimateTokens(messageBytes(reply) + a.historyBytes(specs)), Estimated: true}
+}
+
+// historyBytes is the size in bytes of the conversation and the tool specs
+// sent with it, for an estimate of its tokens.
+func (a *Agent) historyBytes(specs []llm.ToolSpec) int {
+	n := 0
 	for _, m := range a.history {
 		n += messageBytes(m)
 	}
 	for _, t := range specs {
 		n += len(t.Name) + len(t.Description) + len(t.Parameters)
 	}
-	a.size = Size{Tokens: estimateTokens(n), Estimated: true}
+	return n
 }
 
 func messageBytes(m llm.Message) int {

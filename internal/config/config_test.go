@@ -177,6 +177,11 @@ func TestInvalidSettingsAreRefusedNamingTheEntry(t *testing.T) {
 		"transcripts as text":         {"[transcripts]\nenabled = \"no\"", `"transcripts.enabled"`},
 		"transcripts as bool":         {"transcripts = false", `"transcripts"`},
 		"derived dir key":             {"TranscriptDir = \"/tmp\"", `"TranscriptDir"`},
+		"zero kept turns":             {"[compaction]\nkeep_turns = 0", "compaction.keep_turns must be a positive whole number"},
+		"negative kept turns":         {"[compaction]\nkeep_turns = -1", "compaction.keep_turns must be a positive whole number"},
+		"fractional kept turns":       {"[compaction]\nkeep_turns = 2.5", `"compaction.keep_turns"`},
+		"kept turns as text":          {"[compaction]\nkeep_turns = \"4\"", `"compaction.keep_turns"`},
+		"kept turns as bool":          {"[compaction]\nkeep_turns = true", `"compaction.keep_turns"`},
 		"markdown typo":               {"[display]\nmarkdwon = false", `"display.markdwon"`},
 		"markdown as text":            {"[display]\nmarkdown = \"no\"", `"display.markdown"`},
 	}
@@ -192,6 +197,24 @@ func TestInvalidSettingsAreRefusedNamingTheEntry(t *testing.T) {
 				t.Errorf("error %q does not name %q", err, c.names)
 			}
 		})
+	}
+}
+
+func TestKeptTurnsDefaultAndSetting(t *testing.T) {
+	env, path := testEnv(t)
+	s, _, err := Load(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Compaction.KeepTurns != 4 {
+		t.Errorf("default compaction.keep_turns = %d, want 4", s.Compaction.KeepTurns)
+	}
+	writeSettings(t, path, "[compaction]\nkeep_turns = 2")
+	if s, _, err = Load(env); err != nil {
+		t.Fatal(err)
+	}
+	if s.Compaction.KeepTurns != 2 {
+		t.Errorf("compaction.keep_turns = %d, want the file's 2", s.Compaction.KeepTurns)
 	}
 }
 

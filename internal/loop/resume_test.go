@@ -23,7 +23,7 @@ func earlier() []llm.Message {
 
 func TestLoadedConversationReachesTheModelWithItsRolesAndRunsNothing(t *testing.T) {
 	f := newFixture(t, llm.Message{Content: "You said 42."})
-	f.agent.Load(earlier())
+	f.agent.Load(earlier(), 0)
 	if f.auto.runs != 0 || len(f.backend.requests) != 0 || len(f.logged(t)) != 0 {
 		t.Fatalf("Load ran something: %d runs, %d requests, %d logged", f.auto.runs, len(f.backend.requests), len(f.logged(t)))
 	}
@@ -66,7 +66,7 @@ func TestAToolTheRegistryLacksIsNotRunAfterResume(t *testing.T) {
 		{Role: llm.RoleUser, Content: "write x"},
 		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "w", Name: "write_file", Arguments: json.RawMessage(`{}`)}}},
 		{Role: llm.RoleTool, ToolName: "write_file", ToolCallID: "w", Content: "written"},
-	})
+	}, 0)
 	if _, err := f.agent.Turn(t.Context(), "again"); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestLoadedMessagesAreRecordedAfterTheSystemPrompt(t *testing.T) {
 	f := newFixture(t)
 	f.agent.Transcript = w
 	f.agent.SetSystemPrompt("sys")
-	f.agent.Load(earlier())
+	f.agent.Load(earlier(), 0)
 	_ = w.Close()
 
 	s, err := transcript.Load(filepath.Clean(w.Path()))

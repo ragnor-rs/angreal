@@ -209,7 +209,7 @@ func runSession(stdin io.Reader, stdout io.Writer, resume string, terminal bool)
 	}
 	agent.SetSystemPrompt(settings.SystemPrompt)
 	if resumed != nil {
-		agent.Load(resumed.Messages)
+		agent.Load(resumed.Messages, resumed.SummaryTurns)
 	}
 
 	banner(stdout, settings, from, transcriptLine, terminal)
@@ -253,7 +253,12 @@ func runSession(stdin io.Reader, stdout io.Writer, resume string, terminal bool)
 			_, _ = fmt.Fprintf(stdout, "[error: %s]\n", visible(turnErr.Error()))
 		}
 		if size, ok := agent.Size(); ok {
-			_, _ = io.WriteString(stdout, budgetWarning(size, settings.Limits.TokenBudget))
+			if warning := budgetWarning(size, settings.Limits.TokenBudget); warning != "" {
+				_, _ = io.WriteString(stdout, warning)
+				if err := offerCompaction(in, stdout, agent, printer, settings.Compaction.KeepTurns); err != nil {
+					return err // the compaction could not be logged: nothing more may run unlogged
+				}
+			}
 		}
 		transcriptFailed = transcriptNotice(stdout, record, transcriptFailed)
 		if errors.Is(err, io.EOF) {
@@ -329,7 +334,8 @@ func promptSource(s *config.Settings) string {
 
 // budgetWarning is the line printed after a reply that leaves the
 // conversation past its token budget, or "" while it is within it. The
-// conversation is never cut to fit: the person decides when to start over.
+// conversation is never cut to fit: the person decides whether to compact it
+// or start over.
 func budgetWarning(size loop.Size, budget int) string {
 	if size.Tokens <= budget {
 		return ""
@@ -341,6 +347,59 @@ func budgetWarning(size loop.Size, budget int) string {
 	return fmt.Sprintf("[this conversation is %s, past its budget of %d (limits.token_budget): replies may slow down "+
 		"and the model server may run out of memory; to start a fresh conversation, press Ctrl-D and start angreal again]\n",
 		measured, budget)
+}
+
+// offerCompaction is made with every budget warning: it asks whether to
+// replace the turns older than the last keep with a summary the model
+// writes, and compacts only on a yes. Any other answer, end of input or
+// Ctrl-C leaves the conversation as it is. The error returned is the audit
+// log's alone.
+func offerCompaction(in *lineReader, out io.Writer, agent *loop.Agent, printer *chunkPrinter, keep int) error {
+	older := agent.Older(keep)
+	if older == 0 {
+		_, _ = fmt.Fprintf(out, "[nothing to compact: no turn is older than the last %d, which are kept as they are (compaction.keep_turns)]\n", keep)
+		return nil
+	}
+	_, _ = fmt.Fprintf(out, "Replace the %s before the last %d with a summary the model writes? [y/N] ", loop.Turns(older, "older"), keep)
+	askCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	yes, answer, _ := ask(askCtx, in, out)
+	stop()
+	if !yes {
+		// A line typed ahead of the question is taken as its answer; say
+		// which, so a message meant for the model can be typed again.
+		if answer != "" {
+			_, _ = fmt.Fprintf(out, "[not compacted: %q was taken as the answer, and is not yes; the conversation is unchanged]\n", visible(answer))
+		} else {
+			_, _ = fmt.Fprintln(out, "[not compacted: the conversation is unchanged]")
+		}
+		return nil
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	c, err := agent.Compact(ctx, keep)
+	stop()
+	printer.End()
+	_, _ = fmt.Fprintln(out)
+	switch {
+	case err == nil:
+		_, _ = fmt.Fprintf(out, "[compacted: the %s (%d messages) replaced by a summary the model wrote; "+
+			"the conversation went from %s to %s]\n", loop.Turns(c.Turns, "oldest"), c.Messages, sizeText(c.Before), sizeText(c.After))
+	case errors.Is(err, loop.ErrAudit):
+		return err
+	case errors.Is(err, context.Canceled):
+		_, _ = fmt.Fprintln(out, "[compaction did not happen: cancelled; the conversation is unchanged]")
+	default:
+		_, _ = fmt.Fprintf(out, "[compaction did not happen: %s; the conversation is unchanged]\n", visible(err.Error()))
+	}
+	return nil
+}
+
+// sizeText gives a conversation size in words, saying where it is an estimate.
+func sizeText(size loop.Size) string {
+	if size.Estimated {
+		return fmt.Sprintf("about %d tokens (an estimate)", size.Tokens)
+	}
+	return fmt.Sprintf("%d tokens", size.Tokens)
 }
 
 func listOrNone(paths []string) string {
@@ -497,20 +556,30 @@ func (c *terminalConfirmer) Confirm(ctx context.Context, tool string, args json.
 		_, _ = fmt.Fprintf(c.out, "\n%s wants to run with arguments:\n  %s\n", visible(tool), visible(string(args)))
 	}
 	_, _ = fmt.Fprint(c.out, "Allow? [y/N] ")
-	answer, err := c.in.next(ctx)
+	yes, _, err := ask(ctx, c.in, c.out)
+	return yes, err
+}
+
+// ask reads the answer to a yes-or-no question already printed, and returns
+// it trimmed beside the verdict. Only "y" or "yes" is a yes; anything else,
+// end of input included, is a no, and a cancelled ctx stops the question with
+// its error.
+func ask(ctx context.Context, in *lineReader, out io.Writer) (bool, string, error) {
+	line, err := in.next(ctx)
+	answer := strings.TrimSpace(line)
 	if errors.Is(err, io.EOF) {
-		// End of input is not a yes.
-		_, _ = fmt.Fprintln(c.out)
-		return false, nil
+		// End of input is not a yes, even after a "y" with no newline.
+		_, _ = fmt.Fprintln(out)
+		return false, answer, nil
 	}
 	if err != nil {
-		_, _ = fmt.Fprintln(c.out)
-		return false, err
+		_, _ = fmt.Fprintln(out)
+		return false, "", err
 	}
-	switch strings.ToLower(strings.TrimSpace(answer)) {
+	switch strings.ToLower(answer) {
 	case "y", "yes":
-		return true, nil
+		return true, answer, nil
 	default:
-		return false, nil
+		return false, answer, nil
 	}
 }
