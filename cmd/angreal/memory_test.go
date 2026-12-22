@@ -90,7 +90,7 @@ func (h home) session(t *testing.T, url, extra string, input ...string) string {
 	}
 	t.Chdir(t.TempDir())
 	var out strings.Builder
-	if err := run(nil, strings.NewReader(strings.Join(input, "\n")+"\n"), &out); err != nil {
+	if err := run(nil, strings.NewReader(strings.Join(input, "\n")+"\n"), &out, false); err != nil {
 		t.Fatal(err)
 	}
 	return out.String()
@@ -216,7 +216,7 @@ func TestADamagedMemoryFileIsToldAndTheSessionGoesOn(t *testing.T) {
 // would give it, what it printed, and its error's text.
 func memoryCmd(args ...string) (int, string, string) {
 	var stdout strings.Builder
-	err := run(append([]string{"memory"}, args...), strings.NewReader(""), &stdout)
+	err := run(append([]string{"memory"}, args...), strings.NewReader(""), &stdout, false)
 	var bad usageError
 	switch {
 	case err == nil:

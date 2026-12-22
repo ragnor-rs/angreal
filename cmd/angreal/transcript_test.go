@@ -41,8 +41,15 @@ func toolServer(t *testing.T) string {
 
 // sessionIn runs angreal with its config and state homes in a fresh folder,
 // the settings file holding the backend URL and extra, and returns what it
-// printed and the state home.
+// printed and the state home. Its output is not a terminal.
 func sessionIn(t *testing.T, url, extra string, input ...string) (string, string) {
+	t.Helper()
+	return sessionOn(t, url, extra, false, input...)
+}
+
+// sessionOn is sessionIn with terminal saying whether angreal is to take its
+// output for a terminal.
+func sessionOn(t *testing.T, url, extra string, terminal bool, input ...string) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	state := filepath.Join(dir, "state")
@@ -57,7 +64,7 @@ func sessionIn(t *testing.T, url, extra string, input ...string) (string, string
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	if err := run(nil, strings.NewReader(strings.Join(input, "\n")+"\n"), &out); err != nil {
+	if err := run(nil, strings.NewReader(strings.Join(input, "\n")+"\n"), &out, terminal); err != nil {
 		t.Fatal(err)
 	}
 	return out.String(), state
@@ -155,7 +162,7 @@ func TestATranscriptThatCannotBeCreatedIsToldAndTheSessionGoesOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	if err := run(nil, strings.NewReader("look around\n"), &out); err != nil {
+	if err := run(nil, strings.NewReader("look around\n"), &out, false); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "this session is not being recorded]") ||

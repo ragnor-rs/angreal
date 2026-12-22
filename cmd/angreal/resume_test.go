@@ -129,7 +129,7 @@ func conversation() []llm.Message {
 func resume(t *testing.T, arg string, input ...string) (string, error) {
 	t.Helper()
 	var out strings.Builder
-	err := run([]string{"resume", arg}, strings.NewReader(strings.Join(input, "\n")+"\n"), &out)
+	err := run([]string{"resume", arg}, strings.NewReader(strings.Join(input, "\n")+"\n"), &out, false)
 	return out.String(), err
 }
 
@@ -379,7 +379,7 @@ func TestResumeWorksWithTranscriptsOffAndWritesNothing(t *testing.T) {
 func TestUsageErrors(t *testing.T) {
 	for _, args := range [][]string{{"bogus"}, {"resume"}, {"resume", "a", "b"}, {"sessions", "x"}, {"sessions", "-x"}} {
 		var out strings.Builder
-		err := run(args, strings.NewReader(""), &out)
+		err := run(args, strings.NewReader(""), &out, false)
 		var bad usageError
 		if !errors.As(err, &bad) || !strings.Contains(err.Error(), "angreal resume ID|PATH") {
 			t.Errorf("run %v = %v, want a usage error naming the forms", args, err)
