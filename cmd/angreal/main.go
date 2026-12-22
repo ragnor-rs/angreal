@@ -24,6 +24,7 @@ import (
 	"github.com/ragnor-rs/angreal/internal/llm"
 	"github.com/ragnor-rs/angreal/internal/llm/openai"
 	"github.com/ragnor-rs/angreal/internal/loop"
+	"github.com/ragnor-rs/angreal/internal/memory"
 	"github.com/ragnor-rs/angreal/internal/terangreal"
 	"github.com/ragnor-rs/angreal/internal/transcript"
 )
@@ -221,7 +222,11 @@ func runSession(stdin io.Reader, stdout io.Writer, resume string, terminal bool)
 	}
 	wireMemory(mem, stdout, printer, sessionName(recordPath, started))
 	agent.SetSystemPrompt(settings.SystemPrompt)
+	var forgotten leftOut
 	if resumed != nil {
+		// Before Load, which records what it is given: the new transcript
+		// holds the conversation as it is sent.
+		forgotten = leaveOutForgotten(resumed, memory.Open(settings.MemoryDir))
 		agent.Load(resumed.Messages, resumed.SummaryTurns)
 		// The resumed conversation's tool results are in this session too, so
 		// a note saved from them names the tools they came from.
@@ -238,6 +243,7 @@ func runSession(stdin io.Reader, stdout io.Writer, resume string, terminal bool)
 	banner(stdout, settings, from, transcriptLine, memoryLine, terminal)
 	if resumed != nil {
 		resumeNotices(stdout, resumed, settings, client.Models())
+		forgottenNotices(stdout, forgotten)
 	}
 	// The system prompt is the transcript's first message: a failure on it
 	// is told before the first prompt.

@@ -53,8 +53,9 @@ func memoryCommand(args []string, stdout io.Writer) error {
 			return errors.New(visible(err.Error()))
 		}
 		_, _ = fmt.Fprintf(stdout, "forgot %s: %s\n", e.ID, indent(visible(e.Text)))
-		_, _ = io.WriteString(stdout, "No later session recalls it. A transcript that recorded it keeps it, "+
-			"and resuming that session sends it to the model again with the rest of the conversation.\n")
+		_, _ = io.WriteString(stdout, "No later session recalls it. Resuming a session that saved or recalled it leaves it out and tells the model it was removed; "+
+			"a summary of turns that held it, and messages that repeat it, are still sent. "+
+			"The transcript and the audit log on disk still hold its text.\n")
 		return nil
 	default:
 		return usageError{fmt.Sprintf("unknown memory command %q", visible(command))}
