@@ -253,3 +253,30 @@ func TestThePackageReachesNoNetwork(t *testing.T) {
 		}
 	}
 }
+
+func TestForgetRemovesATempFileAKilledRewriteLeft(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "m")
+	s := Open(dir)
+	e, err := s.Add(Entry{Text: "secret word marmalade", Source: SourcePerson})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(s.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What a forget killed between writing its temp file and renaming it leaves.
+	if err := os.WriteFile(filepath.Join(dir, entriesFile+".1234.tmp"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Remove(e.ID); err != nil {
+		t.Fatal(err)
+	}
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		b, _ := os.ReadFile(filepath.Join(dir, f.Name()))
+		if bytes.Contains(b, []byte("marmalade")) {
+			t.Errorf("%s still holds the forgotten text", f.Name())
+		}
+	}
+}

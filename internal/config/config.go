@@ -59,7 +59,7 @@ type Memory struct {
 }
 
 // MinRecallBytes is the smallest recall cap the settings accept.
-const MinRecallBytes = 512
+const MinRecallBytes = 3072
 
 // MemoryTools are the tools [memory] enabled adds. They are never named in
 // tools.enabled: the memory setting is the one switch.
@@ -534,7 +534,7 @@ func (s *Settings) validate() error {
 		}
 	}
 	if m := s.Memory.MaxRecallBytes; m < MinRecallBytes {
-		errs = append(errs, fmt.Errorf("memory.max_recall_bytes must be at least %d, room for a recalled note beside the notice around it; got %d", MinRecallBytes, m))
+		errs = append(errs, fmt.Errorf("memory.max_recall_bytes must be at least %d, room for the longest note remember saves beside the notice around it; got %d", MinRecallBytes, m))
 	} else if l.MaxToolOutputBytes > 0 && m > l.MaxToolOutputBytes {
 		errs = append(errs, fmt.Errorf("memory.max_recall_bytes (%d) must be at most limits.max_tool_output_bytes (%d), or recalled text would be cut mid-entry",
 			m, l.MaxToolOutputBytes))

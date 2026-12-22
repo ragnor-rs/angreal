@@ -20,39 +20,52 @@ func memoryCommand(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
 		return usageError{"memory takes list, or forget and an id"}
 	}
-	command, args := args[0], args[1:]
-	env, err := config.ProcessEnv()
-	if err != nil {
-		return err
-	}
-	store := memory.Open(config.MemoryDir(env))
-	switch command {
+	switch args[0] {
 	case "list":
-		rest, err := subcommand("memory list", args, stdout)
+		rest, err := subcommand("memory list", args[1:], stdout)
 		if err != nil {
 			return err
 		}
 		if len(rest) != 0 {
 			return usageError{"memory list takes no arguments"}
 		}
+		store, err := memoryStore()
+		if err != nil {
+			return err
+		}
 		return listMemory(store, stdout)
 	case "forget":
-		rest, err := subcommand("memory forget", args, stdout)
+		rest, err := subcommand("memory forget", args[1:], stdout)
 		if err != nil {
 			return err
 		}
 		if len(rest) != 1 {
 			return usageError{"memory forget takes one id"}
 		}
+		store, err := memoryStore()
+		if err != nil {
+			return err
+		}
 		e, err := store.Remove(rest[0])
 		if err != nil {
 			return errors.New(visible(err.Error()))
 		}
 		_, _ = fmt.Fprintf(stdout, "forgot %s: %s\n", e.ID, indent(visible(e.Text)))
+		_, _ = io.WriteString(stdout, "No later session recalls it. A transcript that recorded it keeps it, "+
+			"and resuming that session sends it to the model again with the rest of the conversation.\n")
 		return nil
 	default:
-		return usageError{fmt.Sprintf("unknown memory command %q", visible(command))}
+		return usageError{fmt.Sprintf("unknown memory command %q", visible(args[0]))}
 	}
+}
+
+// memoryStore opens the memory store in angreal's state folder.
+func memoryStore() (*memory.Store, error) {
+	env, err := config.ProcessEnv()
+	if err != nil {
+		return nil, err
+	}
+	return memory.Open(config.MemoryDir(env)), nil
 }
 
 func listMemory(store *memory.Store, stdout io.Writer) error {
@@ -123,7 +136,7 @@ func wireMemory(m *terangreal.Memory, w io.Writer, printer *chunkPrinter, sessio
 	m.Session = session
 	m.OnAdd = func(e memory.Entry) {
 		printer.End()
-		_, _ = fmt.Fprintf(w, "\n[memory: saved note %s: %s]\n", e.ID, visible(e.Text))
+		_, _ = fmt.Fprintf(w, "\n[memory: saved note %s: %s]\n", e.ID, visible(memory.OneLine(e.Text)))
 	}
 	m.OnFault = func(err error) {
 		printer.End()

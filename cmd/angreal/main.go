@@ -212,6 +212,13 @@ func runSession(stdin io.Reader, stdout io.Writer, resume string) error {
 	agent.SetSystemPrompt(settings.SystemPrompt)
 	if resumed != nil {
 		agent.Load(resumed.Messages)
+		// The resumed conversation's tool results are in this session too, so
+		// a note saved from them names the tools they came from.
+		for _, m := range resumed.Messages {
+			if mem != nil && m.Role == llm.RoleTool {
+				mem.SawTool(m.ToolName)
+			}
+		}
 	}
 
 	banner(stdout, settings, from, transcriptLine, memoryLine)

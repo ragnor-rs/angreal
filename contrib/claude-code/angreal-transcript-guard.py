@@ -88,8 +88,11 @@ def named_in_text(text):
             return "it names " + folder
     if ".local" in words and "state" in words:
         return "it names .local and state, which lead to angreal's state folder"
-    for sub in ("transcripts", "memory"):
-        if "angreal" in words and sub in words and words & {"cd", "pushd"}:
+    # The repository's own memory package is not the memory folder, so its
+    # path does not count as naming memory.
+    package_free = set(re.findall(r"[a-z0-9_.-]+", re.sub(r"internal/memory\b", " ", t)))
+    for sub, named in (("transcripts", words), ("memory", package_free)):
+        if "angreal" in named and sub in named and named & {"cd", "pushd"}:
             return f"it changes into a folder and names angreal and {sub}"
     return None
 

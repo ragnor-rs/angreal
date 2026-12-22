@@ -33,20 +33,26 @@ type Memory struct {
 }
 
 // SawTool records that a tool returned output in this session. Entries saved
-// after it name it, since their text may have come from it.
+// after it name it, since their text may have come from it. recall counts:
+// a note saved after it may repeat a recalled one. remember does not, since
+// all it returns is the new entry's id.
 func (m *Memory) SawTool(name string) {
-	if slices.Contains(memoryToolNames, name) {
+	if name == "remember" {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !slices.Contains(m.toolsSeen, name) {
-		m.toolsSeen = append(m.toolsSeen, name)
-	}
+	m.sawAll([]string{name})
 }
 
-// memoryToolNames are the memory tools, which SawTool ignores.
-var memoryToolNames = []string{"remember", "recall"}
+// sawAll adds names to the tools seen in this session.
+func (m *Memory) sawAll(names []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, name := range names {
+		if !slices.Contains(m.toolsSeen, name) {
+			m.toolsSeen = append(m.toolsSeen, name)
+		}
+	}
+}
 
 // Fail turns memory off for the session, telling OnFault the first time.
 func (m *Memory) Fail(err error) {
@@ -136,7 +142,7 @@ func (t *Remember) Preview(_ context.Context, args json.RawMessage) (string, err
 		return "", refuse(err)
 	}
 	return fmt.Sprintf("save to memory, for later sessions to recall:\n  %s\nsource: %s",
-		e.Text, describeSource(e)), nil
+		memory.OneLine(e.Text), describeSource(e)), nil
 }
 
 // Run implements Tool.
@@ -216,11 +222,16 @@ func (t *Recall) Run(_ context.Context, args json.RawMessage) (string, error) {
 		}
 		b.WriteString(line)
 		shown++
+		// A note saved after this recall may repeat this one, so it carries
+		// the tools this one was saved after.
+		t.Memory.sawAll(e.ToolsSeen)
 	}
 	if shown == 0 && len(matched) == 0 {
 		b.WriteString("(no note matches the query)\n")
 	}
-	if left := len(matched) - shown; left > 0 {
+	if left := len(matched) - shown; left > 0 && shown == 0 {
+		fmt.Fprintf(&b, "(%d matching notes not shown: the first is longer than the %d-byte recall limit, which the settings' memory.max_recall_bytes raises)\n", left, t.Memory.MaxRecallBytes)
+	} else if left > 0 {
 		fmt.Fprintf(&b, "(%d more matching notes not shown: over the %d-byte recall limit; a narrower query finds them)\n", left, t.Memory.MaxRecallBytes)
 	}
 	if unmatched > 0 {
@@ -235,8 +246,7 @@ const recallFooterRoom = 192
 // recallLine is one entry on one line: its text's line breaks are written
 // out, so a note cannot start a line that reads as another note.
 func recallLine(e memory.Entry) string {
-	text := strings.NewReplacer("\r\n", `\n`, "\n", `\n`, "\r", `\n`).Replace(e.Text)
-	return fmt.Sprintf("[note %s, saved %s, %s] %s\n", e.ID, e.Added.Format("2006-01-02"), describeSource(e), text)
+	return fmt.Sprintf("[note %s, saved %s, %s] %s\n", e.ID, e.Added.Format("2006-01-02"), describeSource(e), memory.OneLine(e.Text))
 }
 
 // describeSource says who an entry's text came from, and which tools had

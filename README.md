@@ -172,7 +172,7 @@ enabled = true                 # false: no transcript is written (the audit log 
 
 [memory]
 enabled = false                # true: add the remember and recall tools (see "Memory" below)
-max_recall_bytes = 4096        # most remembered text one recall returns, in whole notes
+max_recall_bytes = 4096        # most remembered text one recall returns, in whole notes (at least 3072)
 
 [web_search]
 # The root of the SearXNG instance web_search queries. Required when web_search
@@ -405,12 +405,16 @@ With `[memory] enabled = true`, the model gets two tools:
 - `remember` saves a short note (at most 1024 bytes) for later sessions: a fact about you, a
   preference, a conclusion. It asks you first, showing the note, who it says the text came from
   (you, a tool result, or the model itself) and which tools had returned output earlier in the
-  session. Once saved, angreal prints the note and its id. Set `remember = "auto"` under
+  session, including the tools of a resumed conversation. A note saved after `recall` also names
+  `recall` and the tools the recalled notes were saved after, so a recalled web page's text saved
+  again as "said by you" still shows where it came from. Line breaks in a note are shown written
+  out as `\n`, here and wherever a note is shown, so a note cannot pass for another line. Once
+  saved, angreal prints the note and its id. Set `remember = "auto"` under
   `[tools.permissions]` to save without asking; each note is still printed.
 - `recall` looks notes up by their words (a word of four letters or more also finds words it
   begins, and close forms such as "prefers" and "preferences"); with no words it returns the newest
   notes. It returns at most `max_recall_bytes` of notes, whole notes only, and says how many it
-  left out. The result reaches the model as a tool result, headed as recalled memory and not
+  left out. The smallest value accepted, 3072, holds the longest note `remember` can save. The result reaches the model as a tool result, headed as recalled memory and not
   instructions, with each note's source, so text from a file or web page is not passed off as
   something you said. It is recorded in the transcript like any tool result, and counts toward the
   conversation size the token budget warning reads.
@@ -437,9 +441,12 @@ angreal memory forget 3fa2c1d9 # remove one note by its id
 
 Neither command needs the model server or reads the settings, and both work with memory off.
 `forget` rewrites the memory file without the note, so its text no longer appears in the memory
-folder. Only you remove notes: the model cannot, and angreal never drops one on its own. The
+folder; a temporary copy left by a `forget` that was killed part-way is removed by the next one. Only you remove notes: the model cannot, and angreal never drops one on its own. The
 transcript and the audit log keep their record of the session that saved or recalled a note;
-forgetting it does not change them.
+forgetting it does not change them. **Resuming such a session sends the forgotten text to the
+model again**, as part of the conversation it carries on: forgetting keeps a note out of every
+later `recall`, not out of a transcript that already recorded it. `forget` says so when it removes
+a note.
 
 If the memory file cannot be read or written, or holds a line angreal cannot read (cut off, say),
 angreal says what failed and where, and the session goes on without memory. A damaged file is left

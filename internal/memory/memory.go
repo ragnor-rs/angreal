@@ -187,8 +187,19 @@ func (s *Store) Remove(id string) (Entry, error) {
 	return removed, nil
 }
 
-// rewrite replaces the entries file with entries.
+// rewrite replaces the entries file with entries. A temporary file left by
+// a rewrite that was killed before its rename holds every entry it had, so
+// it is removed first; the caller's lock means no other rewrite is under way.
 func (s *Store) rewrite(entries []Entry) (err error) {
+	stale, err := filepath.Glob(filepath.Join(s.dir, entriesFile+".*.tmp"))
+	if err != nil {
+		return err
+	}
+	for _, f := range stale {
+		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
 	tmp, err := os.CreateTemp(s.dir, entriesFile+".*.tmp")
 	if err != nil {
 		return err
@@ -229,6 +240,19 @@ func (s *Store) rewrite(entries []Entry) (err error) {
 	defer func() { _ = d.Close() }()
 	return d.Sync()
 }
+
+// OneLine returns text with every line break written out, so it fits on one
+// line wherever it is shown and cannot start a line of its own: CR, LF and
+// CRLF, NEL, the line and paragraph separators as \n, and VT and FF as \v
+// and \f.
+func OneLine(text string) string {
+	return oneLine.Replace(text)
+}
+
+var oneLine = strings.NewReplacer(
+	"\r\n", `\n`, "\n", `\n`, "\r", `\n`, "\u0085", `\n`, "\u2028", `\n`, "\u2029", `\n`,
+	"\v", `\v`, "\f", `\f`,
+)
 
 // load reads every entry. The caller holds the lock.
 func (s *Store) load() ([]Entry, error) {

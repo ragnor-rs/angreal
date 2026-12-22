@@ -165,6 +165,10 @@ class Guard(unittest.TestCase):
                 self.assertRefused("Bash", {"command": command})
         self.assertAllowed("Read", {"file_path": os.path.join(self.project, "internal", "memory", "memory.go")})
         self.assertAllowed("Bash", {"command": "go test ./internal/memory"})
+        self.assertAllowed("Bash", {"command": "cd ~/Projects/angreal && go test ./internal/memory/..."})
+        self.assertAllowed("Bash", {"command": "cd /src/angreal && gofumpt -l internal/memory cmd/angreal"})
+        self.assertRefused("Bash", {"command": "cd ~/x/angreal && cat memory/memory.jsonl"})
+        self.assertRefused("Bash", {"command": "cd ~/x/angreal && cat internal/memory memory/memory.jsonl"})
         self.assertAllowed("Bash", {"command": "grep -n 'angreal memory' README.md"})
 
     def test_a_symlink_into_the_folder_is_refused(self):
