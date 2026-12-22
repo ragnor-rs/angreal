@@ -456,7 +456,8 @@ settings file nor the model server.
 `angreal resume ID` carries on a session, named by its id from the list. `angreal resume PATH`
 takes a transcript's location instead: any argument with a `/` in it or ending in `.jsonl`, taken
 from the folder angreal is started in when it is relative. The model is sent the earlier
-conversation as it was recorded, each message with its role: a tool result from the transcript
+conversation as it was recorded, except for notes you have since forgotten (below), each message
+with its role: a tool result from the transcript
 stays a tool result, so a file or web page read earlier is never turned into your words or into
 system text. Where the session was compacted, the model is sent the conversation as the latest
 compaction left it, the summary and the turns kept after it; the turns the summary replaced stay in
@@ -473,6 +474,15 @@ and also:
 - **A different model is told.** If the transcript was recorded with another model than the
   settings name, angreal says so and carries on with the settings' model. With no model in the
   settings, it says so unless the server lists just the one model the transcript was recorded with.
+- **A forgotten note is left out.** If the session saved or recalled a note that is no longer in
+  the memory file (see [Memory](#memory)), the note's text is taken out of the `remember` call and
+  of the `recall` result, and the model is told in its place that you removed it. Other notes in
+  the same result are sent word for word. angreal names the notes left out by id. This holds with
+  memory on or off. If the memory file cannot be read or is damaged, every note that cannot be
+  found in it is left out, the model is told it could not be checked, and angreal says why. What cannot be
+  picked out reliably is sent as recorded: a summary of turns that held the note, and messages,
+  yours or the model's, that repeat its words. angreal says when that may be so, and when it
+  cannot tell because an earlier transcript behind a summary cannot be read.
 - **A damaged transcript is told.** If an entry is damaged or cut off, angreal names its line and
   loads only the entries before it. An id or location that does not exist, cannot be read, or is
   not an angreal transcript is refused with a message saying which, and no session starts.
@@ -480,7 +490,8 @@ and also:
 Text taken from a transcript, in the list or while resuming, has control characters and terminal
 escapes shown as escapes. Listing and resuming only read a transcript: it is never changed, moved
 or deleted. A resumed session is saved as a new transcript whose first line names the one it
-carries on (`resumed_from`) and which starts with the loaded conversation, so it can itself be
+carries on (`resumed_from`) and which starts with the loaded conversation as the model is sent it
+(without the text of forgotten notes), so it can itself be
 resumed. With transcripts turned off, a session can still be resumed and nothing new is written.
 
 A resumed conversation is as long as the saved one, so it can start out past `limits.token_budget`
@@ -513,8 +524,9 @@ The model decides when to call `recall`. Its description asks it to at the start
 and whenever a question may depend on something said before; a model that does not can be asked
 ("what do you remember about me?").
 
-Memory is off by default. With it off, angreal reads nothing from memory, writes nothing to it and
-creates no memory folder. No extra model or server is involved: notes are plain text matched by
+Memory is off by default. With it off, angreal writes nothing to memory, creates no memory
+folder, and reads the memory file only when you resume a session that saved or recalled a note, to
+check the note is still there. No extra model or server is involved: notes are plain text matched by
 keyword, so a question worded unlike the note can miss it.
 
 Notes are kept in the `memory` folder of angreal's state folder (`memory/memory.jsonl` beside
@@ -533,10 +545,10 @@ Neither command needs the model server or reads the settings, and both work with
 `forget` rewrites the memory file without the note, so its text no longer appears in the memory
 folder; a temporary copy left by a `forget` that was killed part-way is removed by the next one. Only you remove notes: the model cannot, and angreal never drops one on its own. The
 transcript and the audit log keep their record of the session that saved or recalled a note;
-forgetting it does not change them. **Resuming such a session sends the forgotten text to the
-model again**, as part of the conversation it carries on: forgetting keeps a note out of every
-later `recall`, not out of a transcript that already recorded it. `forget` says so when it removes
-a note.
+forgetting it does not change them, so both files still hold its text. **Resuming such a session
+leaves the note out** and tells the model that you removed it, but a summary of turns that held the
+note, and messages that repeat its words, are still sent (see
+[Resuming a session](#resuming-a-session)). `forget` says so when it removes a note.
 
 If the memory file cannot be read or written, or holds a line angreal cannot read (cut off, say),
 angreal says what failed and where, and the session goes on without memory. A damaged file is left

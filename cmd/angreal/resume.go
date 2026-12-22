@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/ragnor-rs/angreal/internal/config"
+	"github.com/ragnor-rs/angreal/internal/memory"
+	"github.com/ragnor-rs/angreal/internal/terangreal"
 	"github.com/ragnor-rs/angreal/internal/transcript"
 )
 
@@ -67,6 +69,54 @@ func resumeNotices(w io.Writer, s *transcript.Session, settings *config.Settings
 	}
 	if s.SystemPrompt != settings.SystemPrompt {
 		say("the transcript's system prompt differs from the settings': using the one from %s", promptSource(settings))
+	}
+}
+
+// leftOut is what a resume did about the notes its conversation held.
+type leftOut struct {
+	notes      []string // ids of the notes whose text the model is not sent
+	summarised []string // ids not in the memory file whose text the turns behind the summary held
+	fault      error    // why the memory file could not be read whole
+	unread     error    // why not every turn behind the summary could be read
+}
+
+// leaveOutForgotten takes the text of every note that is not in store out of
+// the loaded conversation, whether memory is on or off. The transcript is not
+// touched. The summary an earlier compaction left cannot be searched for a
+// note, so it stays, and the notes its turns held are reported.
+func leaveOutForgotten(s *transcript.Session, store *memory.Store) leftOut {
+	var r leftOut
+	check := terangreal.CheckNotes(store)
+	s.Messages, r.notes = check.LeaveOut(s.Messages)
+	if s.SummaryTurns > 0 {
+		behind, err := s.Summarised()
+		_, r.summarised = check.LeaveOut(behind)
+		r.unread = err
+	}
+	r.fault = check.Fault()
+	return r
+}
+
+// forgottenNotices tells the person which notes the model is not sent and
+// where a note may still be, each on one line; nothing where there is nothing
+// to tell.
+func forgottenNotices(w io.Writer, r leftOut) {
+	say := func(format string, a ...any) {
+		_, _ = fmt.Fprintf(w, "[%s]\n", oneLine(fmt.Sprintf(format, a...)))
+	}
+	if r.fault != nil {
+		say("the memory file could not be checked: %s; notes not found in it are left out", r.fault)
+	}
+	if n := len(r.notes); n > 0 {
+		say("left out %d %s not in the memory file: %s; the model is told so. The rest is sent as recorded, and messages that repeat a note's words may still carry it",
+			n, plural(n, "note", "notes"), strings.Join(r.notes, ", "))
+	}
+	if n := len(r.summarised); n > 0 {
+		say("the summary of earlier turns is sent as recorded and may still carry %d %s not in the memory file: %s",
+			n, plural(n, "note", "notes"), strings.Join(r.summarised, ", "))
+	}
+	if r.unread != nil {
+		say("the summary of earlier turns is sent as recorded; whether it carries a forgotten note is not known, since not all the turns it stands for could be read: %s", r.unread)
 	}
 }
 

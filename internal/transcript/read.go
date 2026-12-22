@@ -49,6 +49,12 @@ type Session struct {
 	// for, where the transcript's last compaction left one there; 0 where
 	// Messages opens with no summary.
 	SummaryTurns int
+	// Replaced is every message this transcript's compactions replaced, in
+	// the order they were replaced: what the summary stands for, never sent.
+	Replaced []llm.Message
+	// SummaryCarried is set where the session began with a summary carried
+	// over from the transcript it resumed, which holds the turns behind it.
+	SummaryCarried bool
 	// Problem is the first damaged entry, where there is one: nothing from
 	// it on is in Messages.
 	Problem *Problem
@@ -56,6 +62,36 @@ type Session struct {
 	// opening is the first user message the transcript records, a turn a
 	// compaction replaced included.
 	opening string
+}
+
+// Summarised gives the messages the summary that opens Messages stands for,
+// following a summary carried over from an earlier session back through the
+// transcripts it was resumed from. Where one of those cannot be read, or does
+// not hold the summary, it returns what it gathered with an error naming it.
+// It only reads.
+func (s *Session) Summarised() ([]llm.Message, error) {
+	out := slices.Clone(s.Replaced)
+	visited := []string{filepath.Clean(s.Path)}
+	for at := s; at.SummaryCarried; {
+		from := at.Header.ResumedFrom
+		if from == "" {
+			return out, fmt.Errorf("%s does not name the transcript its summary came from", at.Path)
+		}
+		if slices.Contains(visited, filepath.Clean(from)) {
+			return out, fmt.Errorf("%s names a transcript already followed as the one it resumed: %s", at.Path, from)
+		}
+		visited = append(visited, filepath.Clean(from))
+		earlier, err := Load(from)
+		if err != nil {
+			return out, fmt.Errorf("read %s: %w", from, err)
+		}
+		if earlier.SummaryTurns == 0 {
+			return out, fmt.Errorf("%s holds no summary that can be read", from)
+		}
+		out = append(out, earlier.Replaced...)
+		at = earlier
+	}
+	return out, nil
 }
 
 // Problem names a damaged entry.
@@ -285,6 +321,10 @@ func (b *builder) compact(e entryIn) string {
 	case *e.ReplacedMessages < len(msgs) && msgs[*e.ReplacedMessages].Role != llm.RoleUser:
 		return "a compaction whose cut does not fall just before a user message"
 	}
+	if *e.ReplacedMessages == 0 {
+		b.s.SummaryCarried = true // only a resumed session records one
+	}
+	b.s.Replaced = append(b.s.Replaced, msgs[:*e.ReplacedMessages]...)
 	kept := msgs[*e.ReplacedMessages:]
 	b.s.Messages = append([]llm.Message{{Role: llm.RoleAssistant, Content: e.Content}}, kept...)
 	b.s.SummaryTurns = *e.ReplacedTurns

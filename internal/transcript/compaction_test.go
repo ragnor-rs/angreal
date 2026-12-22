@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -137,5 +138,89 @@ func TestACompactionWhileACallAwaitsItsResultIsDamaged(t *testing.T) {
 	// before the damaged one, the open call answered as for any cut-off end.
 	if s.SummaryTurns != 0 || len(s.Messages) != 5 || s.Unanswered != 1 {
 		t.Errorf("loaded %d messages, %d unanswered, %d summary turns; want 5, 1 and 0", len(s.Messages), s.Unanswered, s.SummaryTurns)
+	}
+}
+
+// resumedFrom writes a session resumed from the transcript at from: the
+// summary it carried over, then turns of its own.
+func resumedFrom(t *testing.T, from string, first int) (*Writer, []llm.Message) {
+	t.Helper()
+	w, err := Open(t.TempDir(), Header{Started: started, ResumedFrom: from})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Compaction(0, 2, summary)
+	return w, turns(w, first, 1)
+}
+
+func closed(t *testing.T, w *Writer) string {
+	t.Helper()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return w.Path()
+}
+
+func TestSummarisedGivesEveryMessageASummaryStandsFor(t *testing.T) {
+	w := open(t, t.TempDir())
+	w.Message(llm.Message{Role: llm.RoleSystem, Content: "be brief"})
+	want := turns(w, 1, 1)
+	second := turns(w, 2, 1)
+	w.Compaction(2, 1, summary)
+	turns(w, 3, 1)
+	w.Compaction(3, 2, summary) // the first summary, q2 and a2
+	want = append(append(want, summary), second...)
+
+	s := load(t, closed(t, w))
+	got, err := s.Summarised()
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Summarised = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+func TestSummarisedFollowsACarriedSummaryBackToItsTurns(t *testing.T) {
+	first := open(t, t.TempDir())
+	replaced := turns(first, 1, 2)
+	first.Compaction(4, 2, summary)
+	second, _ := resumedFrom(t, closed(t, first), 3)
+	third, own := resumedFrom(t, closed(t, second), 4)
+	third.Compaction(3, 3, summary) // the carried summary, q4 and a4
+	want := append(append([]llm.Message{summary}, own...), replaced...)
+
+	got, err := load(t, closed(t, third)).Summarised()
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Summarised = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+func TestSummarisedSaysWhereTheTurnsCannotBeRead(t *testing.T) {
+	noSummary := open(t, t.TempDir())
+	turns(noSummary, 1, 1)
+	for name, from := range map[string]string{
+		"gone":       filepath.Join(t.TempDir(), "gone.jsonl"),
+		"no summary": closed(t, noSummary),
+		"not named":  "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, own := resumedFrom(t, from, 3)
+			w.Compaction(3, 3, summary)
+			got, err := load(t, closed(t, w)).Summarised()
+			if err == nil || !strings.Contains(err.Error(), from) {
+				t.Errorf("error = %v, want one naming %q", err, from)
+			}
+			if want := append([]llm.Message{summary}, own...); !reflect.DeepEqual(got, want) {
+				t.Errorf("Summarised = %+v, want what could be read: %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestSummarisedEndsWhereTranscriptsNameEachOther(t *testing.T) {
+	w, _ := resumedFrom(t, "", 3)
+	path := closed(t, w)
+	s := load(t, path)
+	s.Header.ResumedFrom = path
+	if _, err := s.Summarised(); err == nil || !strings.Contains(err.Error(), "already followed") {
+		t.Errorf("error = %v, want the loop named", err)
 	}
 }
