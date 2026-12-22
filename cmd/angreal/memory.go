@@ -20,9 +20,11 @@ func memoryCommand(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
 		return usageError{"memory takes list, or forget and an id"}
 	}
-	switch args[0] {
+	// gosec's G602 reads these as out of range whatever the check above.
+	command, after := args[0], args[1:] //nolint:gosec // G602: len(args) is checked just above
+	switch command {
 	case "list":
-		rest, err := subcommand("memory list", args[1:], stdout)
+		rest, err := subcommand("memory list", after, stdout)
 		if err != nil {
 			return err
 		}
@@ -35,7 +37,7 @@ func memoryCommand(args []string, stdout io.Writer) error {
 		}
 		return listMemory(store, stdout)
 	case "forget":
-		rest, err := subcommand("memory forget", args[1:], stdout)
+		rest, err := subcommand("memory forget", after, stdout)
 		if err != nil {
 			return err
 		}
@@ -55,7 +57,7 @@ func memoryCommand(args []string, stdout io.Writer) error {
 			"and resuming that session sends it to the model again with the rest of the conversation.\n")
 		return nil
 	default:
-		return usageError{fmt.Sprintf("unknown memory command %q", visible(args[0]))}
+		return usageError{fmt.Sprintf("unknown memory command %q", visible(command))}
 	}
 }
 
