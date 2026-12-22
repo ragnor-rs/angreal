@@ -57,8 +57,9 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   cannot reach outside them. Folders inside other users' homes, or containing them, are refused.
 - Asks you before any tool marked `confirm` runs, and never runs a tool marked `deny`.
 - Caps steps per turn, tool calls per turn, tool output, file reads, file writes and fetched pages.
-- Warns you when a conversation grows past a token budget, so you can start a fresh one before the
-  model slows down or its server runs out of memory.
+- Warns you when a conversation grows past a token budget, before the model slows down or its server
+  runs out of memory, and offers to replace its older turns with a summary the model writes; nothing
+  is replaced unless you answer yes (see [Long conversations](#long-conversations)).
 - Writes every tool call — run, declined, denied, refused, unknown or over a cap — to an audit log, one
   JSON object per line. If the log cannot be written, the session stops rather than run unlogged.
 - Saves every session as a transcript you can read later: the whole conversation, every tool call
@@ -164,7 +165,7 @@ max_tool_output_bytes = 32768  # at least 256; longer results are cut, and the m
 max_read_bytes = 262144        # longer files are cut, and the model is told (jq refuses them)
 max_write_bytes = 262144       # write_file refuses longer content, and longer files to replace
 max_fetch_bytes = 2097152      # fetch_url reads no more of a page than this, and the model is told
-token_budget = 32768           # conversation size past which you are warned
+token_budget = 32768           # conversation size past which you are warned and offered compaction
 
 [display]
 reasoning = "dimmed"           # or "hidden": a [thinking…] sign instead of the reasoning
@@ -172,6 +173,9 @@ markdown = true                # false: answers are printed as written, even on 
 
 [transcripts]
 enabled = true                 # false: no transcript is written (the audit log stays on)
+
+[compaction]
+keep_turns = 4                 # most recent turns kept word for word when older ones are summarised
 
 [memory]
 enabled = false                # true: add the remember and recall tools (see "Memory" below)
@@ -317,8 +321,36 @@ Every request sends the whole conversation, so it grows with each turn, and a lo
 down, or its server runs out of memory, well before the model's nominal context limit.
 `limits.token_budget` is the size, in tokens, past which angreal warns you: after every reply that
 leaves the conversation past it, angreal prints its size and the budget. angreal never drops or
-shortens earlier messages to stay under it. To start a fresh conversation, press Ctrl-D and start
+shortens earlier messages without your say. To start a fresh conversation, press Ctrl-D and start
 angreal again.
+
+With the warning, angreal offers to compact the conversation: to replace its older turns with a
+summary the model writes. A turn is one of your messages and everything after it up to your next
+one, tool calls and their results included, so a tool call is never parted from its result. The
+system prompt and the most recent turns (`compaction.keep_turns`, 4 by default) are kept word for
+word; only turns older than those are replaced. Compaction runs only if you answer `y` or `yes`;
+any other answer, end of input or Ctrl-C leaves the conversation as it is. When no turn is older
+than the kept ones, angreal says there is nothing to compact and asks nothing.
+
+The summary is written by the same model in a request of its own, with an instruction built into
+angreal and no tools offered, so summarising cannot run a tool. Only the model's answer is used,
+never its reasoning. The summary takes the place of the older turns as a message from the model
+(the `assistant` role), opened by a line saying it is a summary of earlier turns that may restate
+file or web content; it is never added to the system prompt. If the summary fails — a server error,
+Ctrl-C, cut off at `backend.max_tokens`, empty, a request for tools, or not smaller than what it
+would replace — the conversation is left exactly as it was and angreal says why. After a
+compaction angreal says how many turns it replaced and the conversation's size before and after;
+the size after is always an estimate, until the next reply measures it.
+
+Each compaction is written to the audit log (`"event": "compaction"`, `"decision": "confirmed"` for
+your yes, with the summary and how many messages and turns it replaced) and to the transcript,
+before the conversation changes. Nothing already in either is changed. The messages a summary
+replaced stay in the transcript, the only place they are kept: the audit log holds tool calls and
+compactions, not the conversation. With transcripts turned off, a compaction leaves no copy of the
+turns it replaced.
+
+A later compaction summarises the earlier summary along with the turns after it, so its count of
+turns includes the ones the earlier summary stood for.
 
 The size is the token count the server reports for the latest request: the prompt it was sent and
 everything the model generated, its reasoning included (angreal asks for it with
@@ -360,8 +392,14 @@ resumed session, the transcript it carries on (`resumed_from`). Then, in order, 
 conversation (system prompt, your messages, the model's replies with any tool calls it asked for
 and the model the server says produced them, and each tool result as the model received it), and
 each `"type": "tool_call"` line holds a tool call's arguments and the decision taken on it (`auto`,
-`confirmed`, `declined`, `denied`, `refused`, `unknown`, `over_limit`). Every line has a `time` and
-says which `role` or `tool` it belongs to. Model reasoning is not recorded: it is never part of the
+`confirmed`, `declined`, `denied`, `refused`, `unknown`, `over_limit`). A `"type": "compaction"`
+line (`"role": "angreal"`) records that the oldest `replaced_messages` messages after the system
+prompt, making up `replaced_turns` turns, were replaced by the summary in `content`, sent as a
+message of the role in `summary_role`. The count is of the conversation as it stood then, so after
+an earlier compaction it starts with that compaction's summary. The messages it replaced stay in
+the transcript above it. A resumed session that carried a summary over records it as a compaction
+replacing no messages, before the rest of the loaded conversation.
+Every line has a `time` and says which `role` or `tool` it belongs to. Model reasoning is not recorded: it is never part of the
 conversation the model is sent.
 
 ```sh
@@ -407,7 +445,8 @@ that. None of this stops you from reading your own transcripts.
 
 `angreal sessions` lists the saved sessions in the transcript folder, newest first. Each line
 gives the session's id (its transcript's file name without `.jsonl`), when it started in local
-time, the model it ran on, the opening of its first message and how many messages it holds. A file
+time, the model it ran on, the opening of its first message and how many messages a resume loads;
+a compacted session says so, and how many of its first turns the summary stands for. A file
 in the folder that is not a readable angreal transcript is listed as `unreadable`, with the reason,
 and a transcript with a damaged entry is marked `damaged at line N`. A transcript whose file name
 does not end in `.jsonl` is shown with the command that resumes it by its location. Listing needs neither the
@@ -418,7 +457,9 @@ takes a transcript's location instead: any argument with a `/` in it or ending i
 from the folder angreal is started in when it is relative. The model is sent the earlier
 conversation as it was recorded, each message with its role: a tool result from the transcript
 stays a tool result, so a file or web page read earlier is never turned into your words or into
-system text. Before the first prompt angreal says which transcript it loaded and how many messages,
+system text. Where the session was compacted, the model is sent the conversation as the latest
+compaction left it, the summary and the turns kept after it; the turns the summary replaced stay in
+the transcript but are not sent. Before the first prompt angreal says which transcript it loaded and how many messages,
 and also:
 
 - **No recorded tool call is run again.** A call the transcript shows with no result (a session
@@ -452,7 +493,8 @@ With `[memory] enabled = true`, the model gets two tools:
 - `remember` saves a short note (at most 1024 bytes) for later sessions: a fact about you, a
   preference, a conclusion. It asks you first, showing the note, who it says the text came from
   (you, a tool result, or the model itself) and which tools had returned output earlier in the
-  session, including the tools of a resumed conversation. A note saved after `recall` also names
+  session, including the tools of a resumed conversation (and `summary of earlier turns` where it
+  opens with one, since that summary may restate any tool result it replaced). A note saved after `recall` also names
   `recall` and the tools the recalled notes were saved after, so a recalled web page's text saved
   again as "said by you" still shows where it came from. Line breaks in a note are shown written
   out as `\n`, here and wherever a note is shown, so a note cannot pass for another line. Once
@@ -505,6 +547,7 @@ repair it by hand.
 ```sh
 jq . ~/.local/state/angreal/audit.jsonl
 jq 'select(.decision != "auto")' ~/.local/state/angreal/audit.jsonl
+jq 'select(.event == "compaction")' ~/.local/state/angreal/audit.jsonl
 ```
 
 ## Development

@@ -68,8 +68,9 @@ func listSessions(stdout io.Writer) error {
 }
 
 // sessionLine is one session in the list: id, start in local time, model,
-// the opening of the first user message, and how many messages it holds, or
-// why it could not be read.
+// the opening of the first user message, and how many messages a resume
+// loads, with the turns a compaction's summary stands for, or why it could
+// not be read.
 func sessionLine(s transcript.Summary) string {
 	id := oneLine(s.ID)
 	if s.Err != nil {
@@ -85,6 +86,9 @@ func sessionLine(s transcript.Summary) string {
 	}
 	line := fmt.Sprintf("  %s  %s  %s  %s  %d %s", id, s.Started.Local().Format("2006-01-02 15:04"), oneLine(model), opening,
 		s.Messages, plural(s.Messages, "message", "messages"))
+	if s.SummaryTurns > 0 {
+		line += fmt.Sprintf(" (compacted: a summary stands for its first %d %s)", s.SummaryTurns, plural(s.SummaryTurns, "turn", "turns"))
+	}
 	if s.Problem != nil {
 		line += fmt.Sprintf("  damaged at line %d: %s", s.Problem.Line, oneLine(s.Problem.Reason))
 	}

@@ -145,6 +145,11 @@ func wireMemory(m *terangreal.Memory, w io.Writer, printer *chunkPrinter, sessio
 	}
 }
 
+// resumedSummary stands in the tools seen for the summary a resumed
+// conversation opens with: it may restate any tool result of the turns it
+// replaced, whose tool messages are no longer there to name.
+const resumedSummary = "summary of earlier turns"
+
 // sessionName names a session in the notes it saves: its transcript, or its
 // start time where it is not recorded.
 func sessionName(transcriptPath string, started time.Time) string {

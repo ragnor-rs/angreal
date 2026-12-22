@@ -39,6 +39,7 @@ type Settings struct {
 	Display          Display     `toml:"display"`
 	WebSearch        WebSearch   `toml:"web_search"`
 	Transcripts      Transcripts `toml:"transcripts"`
+	Compaction       Compaction  `toml:"compaction"`
 	Memory           Memory      `toml:"memory"`
 
 	// TranscriptDir is where session transcripts go: angreal's folder in
@@ -75,6 +76,14 @@ type WebSearch struct {
 // Transcripts says whether each session is saved as a transcript.
 type Transcripts struct {
 	Enabled bool `toml:"enabled"`
+}
+
+// Compaction says how a conversation past its token budget is shortened
+// when the person agrees to it.
+type Compaction struct {
+	// KeepTurns is how many of the most recent turns are kept word for
+	// word; only turns older than these are replaced by a summary.
+	KeepTurns int `toml:"keep_turns"`
 }
 
 // Backend says which OpenAI-compatible server to talk to and how to sample.
@@ -126,7 +135,8 @@ type Limits struct {
 	// MaxFetchBytes caps how much of a fetched page fetch_url reads.
 	MaxFetchBytes int64 `toml:"max_fetch_bytes"`
 	// TokenBudget is the conversation size, in tokens, past which the
-	// person is warned to start a fresh conversation. Nothing is dropped.
+	// person is warned and offered compaction. Nothing is dropped without
+	// their yes.
 	TokenBudget int `toml:"token_budget"`
 }
 
@@ -176,6 +186,7 @@ func Defaults() Settings {
 		Tools:       Tools{Enabled: []string{"read_file", "list_dir", "search_files", "jq"}},
 		Display:     Display{Reasoning: "dimmed", Markdown: true},
 		Transcripts: Transcripts{Enabled: true},
+		Compaction:  Compaction{KeepTurns: 4},
 		Memory:      Memory{MaxRecallBytes: 4096},
 	}
 }
@@ -509,6 +520,9 @@ func (s *Settings) validate() error {
 		}
 	} else if slices.Contains(s.Tools.Enabled, "web_search") {
 		errs = append(errs, errors.New("web_search is in tools.enabled but web_search.url, the address of the SearXNG instance it searches through, is not set"))
+	}
+	if k := s.Compaction.KeepTurns; k <= 0 {
+		errs = append(errs, fmt.Errorf("compaction.keep_turns must be a positive whole number of turns, got %d", k))
 	}
 	l := s.Limits
 	for name, v := range map[string]int64{

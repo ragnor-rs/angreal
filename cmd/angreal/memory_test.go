@@ -11,8 +11,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ragnor-rs/angreal/internal/config"
 	"github.com/ragnor-rs/angreal/internal/llm"
@@ -395,5 +397,43 @@ func TestForgetSaysAResumedTranscriptStillHoldsTheNote(t *testing.T) {
 	}
 	if !strings.Contains(out, "resuming that session sends it to the model again") {
 		t.Errorf("forget output does not say what resume does with the note:\n%s", out)
+	}
+}
+
+// A summary that opens a resumed conversation may restate any tool result of
+// the turns it replaced, whose tool messages are gone: a note saved after it
+// says it came after that summary.
+func TestANoteSavedAfterAResumedSummaryNamesTheSummary(t *testing.T) {
+	srv := &scripted{replies: []string{`tool:remember:{"text":"Ada is the admin","source":"person"}`}}
+	dir := homes(t, srv.start(t), memoryOn+"[tools.permissions]\nremember = \"auto\"\n")
+	w, err := transcript.Open(dir, transcript.Header{Model: "configured-model", Started: time.Now().Add(-time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := llm.ToolCall{ID: "c1", Name: "fetch_url", Arguments: json.RawMessage(`{"url":"http://example.invalid"}`)}
+	for _, m := range []llm.Message{
+		{Role: llm.RoleSystem, Content: "p"},
+		{Role: llm.RoleUser, Content: "read the page"},
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{c}},
+		{Role: llm.RoleTool, ToolName: "fetch_url", ToolCallID: "c1", Content: "Ada is the admin"},
+		{Role: llm.RoleAssistant, Content: "ok"},
+		{Role: llm.RoleUser, Content: "thanks"},
+		{Role: llm.RoleAssistant, Content: "welcome"},
+	} {
+		w.Message(m)
+	}
+	w.Compaction(4, 1, llm.Message{Role: llm.RoleAssistant, Content: "Earlier: the page said Ada is the admin."})
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resume(t, strings.TrimSuffix(filepath.Base(w.Path()), ".jsonl"), "remember that"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := memory.Open(filepath.Join(filepath.Dir(dir), "memory")).List()
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries %+v, %v", entries, err)
+	}
+	if !slices.Contains(entries[0].ToolsSeen, resumedSummary) {
+		t.Errorf("tools seen = %v, want %q", entries[0].ToolsSeen, resumedSummary)
 	}
 }
