@@ -418,13 +418,16 @@ you.
 ### Keeping transcripts from Claude Code
 
 A conversation with a local model should not reach a hosted one. If you use Claude Code on the same
-machine, [`contrib/claude-code/`](contrib/claude-code/) has what keeps it from reading transcripts
-in any project:
+machine, [`contrib/claude-code/`](contrib/claude-code/) has what keeps it from reading transcripts,
+[memory](#memory) and the [audit log](#reading-the-audit-log) in any project. The audit log is
+included because it records every tool call and result: file contents, web pages, saved and recalled
+notes.
 
 1. Copy `angreal-transcript-guard.py` to `~/.claude/hooks/`.
 2. Merge `settings-snippet.json` into `~/.claude/settings.json`. Its `Read` deny rules cover Claude
-   Code's file tools. Its `PreToolUse` hook refuses Read, Grep, Glob and NotebookEdit calls inside
-   the transcript or memory folder, and shell commands (`cat`, `head`, `jq`, `grep`, `cp` and the like) that
+   Code's file tools. Its `PreToolUse` hook refuses Read, Grep, Glob and NotebookEdit calls on the
+   audit log, inside the transcript or memory folder, or over a folder that holds any of them, and
+   shell commands (`cat`, `head`, `jq`, `grep`, `cp` and the like) that
    name it, the state folder around it, or `XDG_STATE_HOME`, or that run from inside it. It also
    refuses `angreal sessions`, `angreal resume` and `angreal memory`, which print text from
    transcripts and memory. A path
@@ -434,13 +437,29 @@ in any project:
    only on exit status 2: a guard that fails or cannot start then refuses rather than letting the
    call through.
 
-The same hook and deny rules keep Claude Code out of the memory folder (see [Memory](#memory)). If
-you installed them before memory existed, copy the guard and merge the snippet again.
+**If you installed the guard before it covered the audit log (or memory), copy
+`angreal-transcript-guard.py` to `~/.claude/hooks/` again and merge the snippet again.** An installed
+copy does not update itself.
 
-If you set `XDG_STATE_HOME`, add deny rules for that folder as well. The hook works on a
+If `log_file` moves the audit log, the hook reads the new place from `settings.toml` and guards it
+as well as the default one:
+
+- If the hook cannot read the settings file or its `log_file` line, a moved log is **not** covered;
+  the default places still are.
+- Write `log_file` as an absolute or `~/` path. A relative one depends on the folder angreal was
+  started in, which the hook cannot know, so it refuses any file whose path ends the same way, and a
+  search only when it starts from the folder the path is relative to.
+- Give the log a folder of its own. A Grep or Glob over any folder that holds it is refused, so a log
+  inside a project stops Claude Code from searching that project.
+- A shell command that names only the folder of a moved log (`grep -r` over it, say) is not caught.
+- The deny rules cover only the default place. Add one for the new place: `Read(~/path)` below your
+  home folder, `Read(//path)` for any other absolute path.
+
+If you set `XDG_STATE_HOME`, add deny rules for that folder as well. The hook sees `XDG_STATE_HOME`
+and `XDG_CONFIG_HOME` only if Claude Code is started with them set. The hook works on a
 command's words, so a command that reaches the folder without naming it (a `find` over your home
 folder, say) is not caught. Claude Code's sandbox (`sandbox.filesystem.denyRead`) is what closes
-that. None of this stops you from reading your own transcripts.
+that. None of this stops you from reading your own transcripts, notes or audit log.
 
 ## Resuming a session
 
@@ -545,6 +564,10 @@ repair it by hand.
 
 ## Reading the audit log
 
+The audit log holds every tool call and its result, and keeps the text of a note after you forget
+it. It is [kept from Claude Code](#keeping-transcripts-from-claude-code) like the transcripts, so run
+these in a terminal of your own:
+
 ```sh
 jq . ~/.local/state/angreal/audit.jsonl
 jq 'select(.decision != "auto")' ~/.local/state/angreal/audit.jsonl
@@ -556,7 +579,7 @@ jq 'select(.event == "compaction")' ~/.local/state/angreal/audit.jsonl
 ```sh
 go test -race ./...
 golangci-lint run
-python3 -I -m unittest discover -s contrib/claude-code   # the transcript and memory guard
+python3 -I -m unittest discover -s contrib/claude-code   # the transcript, memory and audit log guard
 ```
 
 ## License

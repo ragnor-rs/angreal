@@ -4,12 +4,14 @@ process given the call as JSON on stdin.
     python3 -I -m unittest discover -s contrib/claude-code
 """
 
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "angreal-transcript-guard.py")
 
@@ -22,7 +24,9 @@ if os.path.exists("/usr/bin/python3") and os.path.realpath("/usr/bin/python3") !
     INTERPRETERS.append("/usr/bin/python3")
 
 
-class Guard(unittest.TestCase):
+class GuardCase(unittest.TestCase):
+    """A home folder with transcripts, and the guard run against it."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = os.path.realpath(self.tmp.name)
@@ -65,6 +69,8 @@ class Guard(unittest.TestCase):
         r = self.run_guard(tool, tool_input, **kw)
         self.assertEqual(r.returncode, 0, f"{tool} {tool_input} was refused: {r.stderr}")
 
+
+class Guard(GuardCase):
     def test_shell_reads_of_a_transcript_are_refused(self):
         f = os.path.join(self.transcripts, "20261221T150000Z-1-abcd.jsonl")
         for command in [
@@ -183,6 +189,17 @@ class Guard(unittest.TestCase):
         r = subprocess.run(["sh", "-c", "no-such-python-here -I guard.py || exit 2"], capture_output=True, check=False)
         self.assertEqual(r.returncode, 2)
 
+    def test_a_command_that_takes_too_long_to_check_is_refused(self):
+        # Claude Code lets a call through when its hook times out.
+        spec = importlib.util.spec_from_file_location("guard", GUARD)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        call = {"command": "go test ./..."}
+        with unittest.mock.patch.dict(os.environ, self.env, clear=True):
+            self.assertIsNone(guard.refusal_for_bash(call, self.project))
+            guard.MAX_SECONDS = -1
+            self.assertIn("too long to check", guard.refusal_for_bash(call, self.project))
+
     def test_a_command_run_inside_the_state_folder_is_refused(self):
         self.assertRefused("Bash", {"command": "cat *"}, cwd=self.transcripts)
         self.assertRefused("Bash", {"command": "ls"}, cwd=os.path.dirname(self.transcripts))
@@ -275,7 +292,243 @@ class Guard(unittest.TestCase):
         self.assertAllowed("Grep", {"pattern": "transcript"})  # searches the project
         self.assertAllowed("Glob", {"pattern": "**/*.go"})
         self.assertAllowed("Edit", {"file_path": os.path.join(self.transcripts, "x")})  # not a read; denied by settings
-        self.assertAllowed("Read", {"file_path": os.path.join(self.home, ".local", "state", "angreal", "audit.jsonl")})
+
+
+class AuditLog(GuardCase):
+    """The audit log, in its default place and where log_file moves it."""
+
+    def setUp(self):
+        super().setUp()
+        self.log = os.path.join(os.path.dirname(self.transcripts), "audit.jsonl")
+        self.touch(self.log)
+        self.code = os.path.join(self.project, "internal", "audit", "audit.go")
+        self.touch(self.code)
+
+    def touch(self, path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8"):
+            pass
+
+    def settings(self, text, config=None):
+        folder = os.path.join(config or os.path.join(self.home, ".config"), "angreal")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "settings.toml"), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def assertRefusedForLog(self, tool, tool_input, **kw):
+        r = self.run_guard(tool, tool_input, **kw)
+        self.assertEqual(r.returncode, 2, f"{tool} {tool_input} was let through")
+        self.assertNotIn("the guard failed", r.stderr)
+        self.assertIn("audit log", r.stderr)
+
+    def assertOrdinaryWorkAllowed(self, **kw):
+        for tool, tool_input in [
+            ("Read", {"file_path": self.code}),
+            ("Edit", {"file_path": self.code}),
+            ("Grep", {"pattern": "audit"}),
+            ("Grep", {"pattern": r"audit\.jsonl", "path": self.project}),
+            ("Grep", {"pattern": "audit.jsonl", "glob": "*.go"}),
+            ("Glob", {"pattern": "internal/audit/*.go"}),
+            ("Glob", {"pattern": "**/audit*"}),
+            ("Bash", {"command": "go test ./internal/audit"}),
+            ("Bash", {"command": "cat internal/audit/audit.go"}),
+            ("Bash", {"command": "grep -rn audit ."}),
+            ("Bash", {"command": "grep -rn 'audit.jsonl' internal README.md"}),
+            ("Bash", {"command": "cd ~/Projects/angreal && grep -rn audit.jsonl internal && go test ./internal/audit"}),
+        ]:
+            with self.subTest(tool=tool, tool_input=tool_input, **kw):
+                self.assertAllowed(tool, tool_input, **kw)
+
+    def test_file_tools_are_refused_on_the_log(self):
+        folder = os.path.dirname(self.log)
+        link = os.path.join(self.project, "innocent")
+        os.symlink(self.log, link)
+        for tool, tool_input in [
+            ("Read", {"file_path": self.log}),
+            ("Read", {"file_path": "~/.local/state/angreal/audit.jsonl"}),
+            ("Read", {"file_path": self.log.upper().replace(self.home.upper(), self.home)}),
+            ("Read", {"file_path": link}),
+            ("Grep", {"pattern": "secret", "path": self.log}),
+            ("Grep", {"pattern": "secret", "path": folder}),
+            ("Grep", {"pattern": "secret", "path": self.home}),
+            ("Glob", {"pattern": "*", "path": self.log}),
+            ("Glob", {"pattern": "*.jsonl", "path": folder}),
+            ("Glob", {"pattern": "~/.local/state/angreal/*.jsonl"}),
+            ("Glob", {"pattern": self.log}),
+            ("Glob", {"pattern": "**/angreal/audit.jsonl"}),
+        ]:
+            with self.subTest(tool=tool, tool_input=tool_input):
+                self.assertRefusedForLog(tool, tool_input)
+
+    def test_the_reason_names_the_log(self):
+        for tool, tool_input in [
+            ("Read", {"file_path": self.log}),
+            ("Bash", {"command": f"cat {self.log}"}),
+            ("Bash", {"command": "cat ~/.l*/s*/an*/au*"}),
+        ]:
+            with self.subTest(tool=tool, tool_input=tool_input):
+                reason = self.run_guard(tool, tool_input).stderr.split(". ")[0]
+                self.assertIn("angreal's audit log", reason)
+
+    def test_shell_reads_of_the_log_are_refused(self):
+        for program in ("cat", "head -n 5", "tail -f", "jq .", "grep secret", "cp"):
+            for path in (
+                "~/.local/state/angreal/audit.jsonl",
+                "$HOME/.local/state/angreal/audit.jsonl",
+                "${HOME}/.local/state/angreal/audit.jsonl",
+                self.log,
+                f'"{self.log}"',
+                "\"$HOME\"/'.local/state'/angreal/audit.jsonl",
+            ):
+                with self.subTest(program=program, path=path):
+                    self.assertRefusedForLog("Bash", {"command": f"{program} {path} /tmp/x"})
+        self.assertRefusedForLog("Bash", {"command": "cat audit.jsonl"}, cwd=os.path.dirname(self.log))
+
+    def test_the_log_under_a_custom_state_home_is_refused(self):
+        state = os.path.join(self.home, "st")
+        log = os.path.join(state, "angreal", "audit.jsonl")
+        self.touch(log)
+        env = dict(self.env, XDG_STATE_HOME=state)
+        for tool, tool_input in [
+            ("Read", {"file_path": log}),
+            ("Grep", {"pattern": "secret", "path": log}),
+            ("Grep", {"pattern": "secret", "path": state}),
+            ("Glob", {"pattern": os.path.join(state, "angreal", "*.jsonl")}),
+            ("Bash", {"command": f"cat {log}"}),
+            ("Bash", {"command": f"jq . '{log}'"}),
+            ("Bash", {"command": "tail ~/st/angreal/audit.jsonl"}),
+            ("Bash", {"command": "head $HOME/st/angreal/audit.jsonl"}),
+            ("Bash", {"command": "cat $XDG_STATE_HOME/angreal/audit.jsonl"}),
+            ("Read", {"file_path": self.log}),  # the default place stays guarded
+        ]:
+            with self.subTest(tool=tool, tool_input=tool_input):
+                self.assertRefusedForLog(tool, tool_input, env=env)
+
+    def test_a_moved_log_is_refused(self):
+        folder = os.path.join(self.home, "my logs")
+        log = os.path.join(folder, "calls.jsonl")
+        self.touch(log)
+        for python in INTERPRETERS:
+            for line in [
+                f'log_file = "{log}"',
+                f"log_file = '{log}'  # moved",
+                'log_file = "~/my logs/calls.jsonl"',
+                r'log_file = "~/my\u0020logs/\U00000063alls.jsonl"',
+                '"log_file"="""\n~/my logs/calls.jsonl"""',
+                "  'log_file' = '''~/my logs/calls.jsonl'''",
+                'system_prompt = """\nBe brief.\n"""\nlog_file = "~/my logs/calls.jsonl"\n[limits]\nx = 1',
+                'log_file = "~/my logs/calls.jsonl"\nthis line is not TOML',
+            ]:
+                self.settings(line)
+                for tool, tool_input in [
+                    ("Read", {"file_path": log}),
+                    ("Grep", {"pattern": "secret", "path": folder}),
+                    ("Bash", {"command": f'cat "{log}"'}),
+                    ("Read", {"file_path": self.log}),  # the default place stays guarded
+                ]:
+                    with self.subTest(python=python, line=line, tool=tool, tool_input=tool_input):
+                        self.assertRefusedForLog(tool, tool_input, python=python)
+
+    def test_every_spelling_of_a_moved_log_is_refused(self):
+        folder = os.path.join(self.home, "my logs")
+        log = os.path.join(folder, "calls.jsonl")
+        self.touch(log)
+        self.settings('log_file = "~/my logs/calls.jsonl"')
+        os.symlink(folder, os.path.join(self.home, "short"))
+        for command in [
+            "cat ~/'my logs'/calls.jsonl",
+            r"cat ~/my\ logs/calls.jsonl",
+            'jq . "$HOME/my logs/calls.jsonl"',
+            'jq . "${HOME}/my logs/calls.jsonl"',
+            "cat ~/my*/calls.jsonl",
+            "cat ~/short/calls.jsonl",
+            "cat ../../short/c*",
+            'cat "../../my logs/calls.jsonl"',
+            "cd ~/short && cat calls.jsonl",
+            "cd ~/short; cat *",
+            'cd "$HOME/my logs" && head calls.jsonl',
+            r"pushd ~/my\ logs && tail calls.jsonl",
+            "cd ~ && cd -P short && cat calls.jsonl",
+            f"python3 -c \"print(open('{log}').read())\"",
+        ]:
+            with self.subTest(command=command):
+                self.assertRefusedForLog("Bash", {"command": command})
+        self.assertRefusedForLog("Bash", {"command": "cat calls.jsonl"}, cwd=folder)
+        self.assertRefusedForLog("Glob", {"pattern": folder + "/*"})
+        self.assertAllowed("Bash", {"command": "cat calls.jsonl"})  # another file of that name
+        self.assertAllowed("Read", {"file_path": os.path.join(folder, "calls.jsonl.txt")})
+        self.assertOrdinaryWorkAllowed()
+
+    def test_a_relative_log_is_matched_by_its_ending(self):
+        # The guard cannot know the folder angreal was started in.
+        log = os.path.join(self.home, "work", "logs", "calls.jsonl")
+        self.touch(log)
+        for python in INTERPRETERS:
+            for value in ("logs/calls.jsonl", "./logs/calls.jsonl", "../logs/calls.jsonl"):
+                self.settings(f'log_file = "{value}"')
+                with self.subTest(python=python, value=value):
+                    self.assertRefusedForLog("Read", {"file_path": log}, python=python)
+                    self.assertRefusedForLog("Bash", {"command": "cat ~/work/logs/calls.jsonl"}, python=python)
+                    self.assertRefusedForLog("Grep", {"pattern": "x", "path": os.path.dirname(os.path.dirname(log))}, python=python)
+        self.assertAllowed("Read", {"file_path": os.path.join(self.home, "work", "calls.jsonl")})
+        self.assertOrdinaryWorkAllowed()
+
+    def test_settings_under_a_custom_config_home_are_read(self):
+        log = os.path.join(self.home, "logs", "calls.jsonl")
+        self.touch(log)
+        config = os.path.join(self.home, "cfg")
+        self.settings('log_file = "~/logs/calls.jsonl"', config=config)
+        env = dict(self.env, XDG_CONFIG_HOME=config)
+        self.assertRefusedForLog("Read", {"file_path": log}, env=env)
+        self.assertRefusedForLog("Bash", {"command": f"cat {log}"}, env=env)
+        self.assertAllowed("Read", {"file_path": log})  # not the log these settings name
+
+    def test_settings_that_cannot_be_used_leave_the_default_guarded(self):
+        path = os.path.join(self.home, ".config", "angreal", "settings.toml")
+        os.makedirs(os.path.dirname(path))
+
+        def check(what):
+            for python in INTERPRETERS:
+                with self.subTest(settings=what, python=python):
+                    self.assertRefusedForLog("Read", {"file_path": self.log}, python=python)
+                    self.assertRefusedForLog("Bash", {"command": f"cat {self.log}"}, python=python)
+                    self.assertAllowed("Read", {"file_path": self.code}, python=python)
+                    self.assertAllowed("Bash", {"command": "go test ./..."}, python=python)
+
+        check("missing")
+        os.mkdir(path)
+        check("a folder")
+        os.rmdir(path)
+        os.mkfifo(path)
+        check("a FIFO")  # opening one would wait for a writer
+        os.remove(path)
+        for text in [
+            "not TOML at all [",
+            '# log_file = "~/Projects/angreal/internal/audit/audit.go"',
+            'log_file = ""',
+            'log_file = "~someone/audit.jsonl"',
+            r'log_file = "~/bad\qescape"',
+            r'log_file = "~/nul\u0000"',
+            r'log_file = "~/\Uffffffff"',
+            'log_file = "~"',
+            'log_file = "/"',
+            'log_file = "."',
+            'log_file = ".."',
+            "log_file = 3",
+        ]:
+            self.settings(text)
+            check(text)
+        with open(path, "wb") as f:
+            f.write(b"\xff\xfe\x00")
+        check("not UTF-8")
+
+    def test_work_on_the_audit_code_is_let_through(self):
+        self.assertOrdinaryWorkAllowed()
+
+    def test_the_snippet_denies_reads_of_the_default_log(self):
+        with open(os.path.join(os.path.dirname(GUARD), "settings-snippet.json"), encoding="utf-8") as f:
+            deny = json.load(f)["permissions"]["deny"]
+        self.assertIn("Read(~/.local/state/angreal/audit.jsonl)", deny)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,8 @@
       "Read(~/.local/state/angreal/transcripts)",
       "Read(~/.local/state/angreal/transcripts/**)",
       "Read(~/.local/state/angreal/memory)",
-      "Read(~/.local/state/angreal/memory/**)"
+      "Read(~/.local/state/angreal/memory/**)",
+      "Read(~/.local/state/angreal/audit.jsonl)"
     ]
   },
   "hooks": {
