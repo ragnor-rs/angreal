@@ -131,6 +131,26 @@ class Guard(unittest.TestCase):
                 with self.subTest(python=python, command=command):
                     self.assertRefusedForState("Bash", {"command": command}, python=python)
 
+    def test_a_bracket_the_shell_reads_whole_is_read_whole(self):
+        # A character class, a quoted or escaped ], or an = inside a bracket:
+        # the shell reads each as one bracket matching the l of .local.
+        for python in INTERPRETERS:
+            for command in [
+                "ls ~/.loca[[:alpha:]]",
+                "ls ~/.loca[![:digit:]]",
+                "ls ~/.loca[[=l=]]",
+                r"ls ~/.loca[l\]x]",
+                "ls ~/.loca[l']'x]",
+                "ls ~/.loca[l=]",
+                "X=~/.loca[l=] true",
+                r"ls ~/.loca[\!l]",
+            ]:
+                with self.subTest(python=python, command=command):
+                    self.assertRefusedForState("Bash", {"command": command}, cwd=self.home, python=python)
+        for command in [r"ls \*.go", "ls '*'", 'echo "a=[b]"', r"echo \[ABC-809\]"]:
+            with self.subTest(command=command):
+                self.assertAllowed("Bash", {"command": command}, cwd=self.home)
+
     def test_angreal_commands_that_print_transcripts_are_refused(self):
         for command in [
             "angreal sessions",

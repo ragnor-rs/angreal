@@ -15,8 +15,10 @@ is not covered at all, so this hook refuses:
   ~, braces, globs, relative to the working folder), is a path inside
   angreal's state folder or a folder below the home folder that holds it.
   A bracket is read as the shell reads it, whatever Python runs the hook: a
-  leading ! or ^ negates, and a backwards range such as C-8 in [ABC-809]
-  matches no character, so a word that matches nothing stays plain text;
+  leading ! or ^ negates, a quoted or escaped character is a plain one, and
+  a backwards range such as C-8 in [ABC-809] matches no character, so a word
+  that matches nothing stays plain text. A bracket holding a character class
+  such as [:alpha:] is taken to match anything there, never less;
 - a shell command run from inside angreal's state folder;
 - a shell command that runs `angreal sessions` or `angreal resume`, which
   print text from transcripts: the first message of each session, and the
@@ -132,6 +134,30 @@ def expand_braces(word):
     return out + todo
 
 
+# A glob character the command quotes or escapes is a plain character to the
+# shell. shell_paths swaps each for a private mark before it takes the quotes
+# and escapes out, so the bracket reading below can still tell them apart.
+QUOTABLE = "[]!^-*?"
+MARK = {c: chr(0xE000 + i) for i, c in enumerate(QUOTABLE)}
+UNMARK = {m: c for c, m in MARK.items()}
+# A marked character outside a bracket, written so glob matches it as itself.
+AS_ITSELF = {MARK["["]: "[[]", MARK["*"]: "[*]", MARK["?"]: "[?]"}
+
+
+def mark_quoted(command):
+    """command with each quoted or escaped glob character swapped for its mark."""
+
+    def quoted(m):
+        return "".join(MARK.get(c, c) for c in m.group(0))
+
+    text = re.sub(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'", quoted, command)
+    return re.sub(r"\\(.)", lambda m: "\\" + MARK.get(m.group(1), m.group(1)), text)
+
+
+def unmark(text):
+    return "".join(UNMARK.get(c, c) for c in text)
+
+
 def bracket(body):
     """A bracket expression with the given body (the text between [ and ]),
     rewritten so Python's glob matches what a shell's would, or None when it
@@ -142,7 +168,8 @@ def bracket(body):
     as a plain character, and before 3.10.5 fails on a backwards range. So
     the members are read here and written back in an order fnmatch reads
     the same way in every version: ] first, a literal - first or last,
-    never ! or ^ first unless negating, and no range starting on any of them."""
+    never ! or ^ first unless negating, and no range starting on any of them.
+    A quoted or escaped character (a mark) is always a plain member."""
     negated = body[:1] in ("!", "^")
     if negated:
         body = body[1:]
@@ -150,7 +177,7 @@ def bracket(body):
     i = 0
     while i < len(body):
         if i + 2 < len(body) and body[i + 1] == "-":
-            start, end = body[i], body[i + 2]
+            start, end = unmark(body[i]), unmark(body[i + 2])
             i += 3
             if start > end:
                 continue
@@ -162,7 +189,7 @@ def bracket(body):
             elif start < end:
                 ranges.append(start + "-" + end)
         else:
-            singles.append(body[i])
+            singles.append(unmark(body[i]))
             i += 1
     if not singles and not ranges:
         return "?" if negated else None
@@ -183,17 +210,26 @@ def bracket(body):
 def shell_glob(component):
     """One slash-separated piece of a glob with each bracket rewritten by
     bracket(), or None when a bracket in it matches nothing."""
-    out, i = [], 0
-    while i < len(component):
+    out, i, n = [], 0, len(component)
+    while i < n:
         c = component[i]
         if c != "[":
-            out.append(c)
+            out.append(AS_ITSELF.get(c, UNMARK.get(c, c)))
             i += 1
             continue
+        last = component.rfind("]")
+        if last > i and re.search(r"\[[:=.]", component[i + 1 : last]):
+            # A class such as [:alpha:] holds a ] of its own, and the shell's
+            # reading of where such a bracket ends is its own. Everything up
+            # to the last ] is taken as *, which matches whatever the shell's
+            # reading could: the guard may refuse more, never less.
+            out.append("*")
+            i = last + 1
+            continue
         j = i + 1
-        if j < len(component) and component[j] in "!^":
+        if j < n and component[j] in "!^":
             j += 1
-        if j < len(component) and component[j] == "]":
+        if j < n and component[j] == "]":
             j += 1
         j = component.find("]", j)
         if j < 0:  # no closing ]: the [ is a plain character
@@ -212,22 +248,29 @@ def shell_paths(command, cwd):
     """Every path the words of command can name, as a shell would expand them:
     quotes and escapes taken out, variables, ~, braces and globs expanded, and
     relative words taken from cwd."""
-    text = re.sub(r"[\"'\\`]", "", command)
-    for word in re.split(r"[\s;&|()<>=]+", text):
+    text = re.sub(r"[\"'\\`]", "", mark_quoted(command))
+    words = []
+    for word in re.split(r"[\s;&|()<>]+", text):
+        words.append(word)
+        if "=" in word:
+            # The shell does not end a word at =, but a ~ after one is expanded
+            # (VAR=~/x, --opt=~/x): check each piece and each tail as well.
+            pieces = word.split("=")
+            words.extend(pieces)
+            words.extend("=".join(pieces[k:]) for k in range(1, len(pieces)))
+    for word in dict.fromkeys(words):
         if not word:
             continue
         word = os.path.expandvars(word)
         for w in expand_braces(word):
             w = os.path.join(cwd, os.path.expanduser(w))
             if not re.search(r"[*?\[]", w):
-                yield w
+                yield unmark(w)
                 continue
-            if "[" in w:
-                parts = [shell_glob(p) for p in w.split("/")]
-                if None in parts:
-                    continue  # a bracket matching nothing: the word names no path
-                w = "/".join(parts)
-            yield from glob.glob(w)[:MAX_EXPANSIONS]
+            parts = [shell_glob(p) for p in w.split("/")]
+            if None in parts:
+                continue  # a bracket matching nothing: the word names no path
+            yield from glob.glob("/".join(parts))[:MAX_EXPANSIONS]
 
 
 def reaches_state(path):
