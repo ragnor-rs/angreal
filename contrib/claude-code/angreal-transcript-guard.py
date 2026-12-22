@@ -13,7 +13,10 @@ is not covered at all, so this hook refuses:
   ${XDG_STATE_HOME}, an absolute path, any letter case, quoted or escaped);
 - a shell command with a word that, expanded as the shell would (variables,
   ~, braces, globs, relative to the working folder), is a path inside
-  angreal's state folder or a folder below the home folder that holds it;
+  angreal's state folder or a folder below the home folder that holds it.
+  A bracket is read as the shell reads it, whatever Python runs the hook: a
+  leading ! or ^ negates, and a backwards range such as C-8 in [ABC-809]
+  matches no character, so a word that matches nothing stays plain text;
 - a shell command run from inside angreal's state folder;
 - a shell command that runs `angreal sessions` or `angreal resume`, which
   print text from transcripts: the first message of each session, and the
@@ -129,6 +132,82 @@ def expand_braces(word):
     return out + todo
 
 
+def bracket(body):
+    """A bracket expression with the given body (the text between [ and ]),
+    rewritten so Python's glob matches what a shell's would, or None when it
+    matches no character.
+
+    A shell negates with a leading ! or ^, and a range whose end sorts before
+    its start matches nothing, end points included. Python's fnmatch reads ^
+    as a plain character, and before 3.10.5 fails on a backwards range. So
+    the members are read here and written back in an order fnmatch reads
+    the same way in every version: ] first, a literal - first or last,
+    never ! or ^ first unless negating, and no range starting on any of them."""
+    negated = body[:1] in ("!", "^")
+    if negated:
+        body = body[1:]
+    singles, ranges = [], []
+    i = 0
+    while i < len(body):
+        if i + 2 < len(body) and body[i + 1] == "-":
+            start, end = body[i], body[i + 2]
+            i += 3
+            if start > end:
+                continue
+            if start in "]-!^":
+                singles.append(start)
+                start = chr(ord(start) + 1)
+            if start == end:
+                singles.append(start)
+            elif start < end:
+                ranges.append(start + "-" + end)
+        else:
+            singles.append(body[i])
+            i += 1
+    if not singles and not ranges:
+        return "?" if negated else None
+    plain = [c for c in dict.fromkeys(singles) if c not in "]-!^"]
+    lead = [c for c in "^!" if c in singles]
+    if "]" in singles:
+        parts = ["]"] + plain + ranges + lead + (["-"] if "-" in singles else [])
+    elif "-" in singles:
+        parts = ["-"] + plain + ranges + lead
+    else:
+        parts = plain + ranges + lead
+    text = "".join(parts)
+    if not negated and text == "!":
+        return "!"  # one literal !, which needs no bracket
+    return "[" + ("!" if negated else "") + text + "]"
+
+
+def shell_glob(component):
+    """One slash-separated piece of a glob with each bracket rewritten by
+    bracket(), or None when a bracket in it matches nothing."""
+    out, i = [], 0
+    while i < len(component):
+        c = component[i]
+        if c != "[":
+            out.append(c)
+            i += 1
+            continue
+        j = i + 1
+        if j < len(component) and component[j] in "!^":
+            j += 1
+        if j < len(component) and component[j] == "]":
+            j += 1
+        j = component.find("]", j)
+        if j < 0:  # no closing ]: the [ is a plain character
+            out.append("[[]")
+            i += 1
+            continue
+        rewritten = bracket(component[i + 1 : j])
+        if rewritten is None:
+            return None
+        out.append(rewritten)
+        i = j + 1
+    return "".join(out)
+
+
 def shell_paths(command, cwd):
     """Every path the words of command can name, as a shell would expand them:
     quotes and escapes taken out, variables, ~, braces and globs expanded, and
@@ -140,10 +219,15 @@ def shell_paths(command, cwd):
         word = os.path.expandvars(word)
         for w in expand_braces(word):
             w = os.path.join(cwd, os.path.expanduser(w))
-            if re.search(r"[*?\[]", w):
-                yield from glob.glob(w)[:MAX_EXPANSIONS]
-            else:
+            if not re.search(r"[*?\[]", w):
                 yield w
+                continue
+            if "[" in w:
+                parts = [shell_glob(p) for p in w.split("/")]
+                if None in parts:
+                    continue  # a bracket matching nothing: the word names no path
+                w = "/".join(parts)
+            yield from glob.glob(w)[:MAX_EXPANSIONS]
 
 
 def reaches_state(path):

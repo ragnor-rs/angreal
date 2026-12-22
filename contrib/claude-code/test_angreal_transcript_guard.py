@@ -13,6 +13,14 @@ import unittest
 
 GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "angreal-transcript-guard.py")
 
+# Claude Code runs the hook with /usr/bin/python3, which on macOS is an older
+# Python than the one running these tests; its pattern matching differs (a
+# bracket with a backwards range is an error there), so the cases that turn on
+# it run under both.
+INTERPRETERS = [sys.executable]
+if os.path.exists("/usr/bin/python3") and os.path.realpath("/usr/bin/python3") != os.path.realpath(sys.executable):
+    INTERPRETERS.append("/usr/bin/python3")
+
 
 class Guard(unittest.TestCase):
     def setUp(self):
@@ -27,18 +35,31 @@ class Guard(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_guard(self, tool, tool_input, cwd=None, env=None, raw=None):
+    def run_guard(self, tool, tool_input, cwd=None, env=None, raw=None, python=None):
         payload = raw if raw is not None else json.dumps(
             {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "cwd": cwd or self.project}
         )
         return subprocess.run(
-            [sys.executable, "-I", GUARD], input=payload, capture_output=True, text=True, env=env or self.env, check=False
+            [python or sys.executable, "-I", GUARD],
+            input=payload,
+            capture_output=True,
+            text=True,
+            env=env or self.env,
+            check=False,
         )
 
     def assertRefused(self, tool, tool_input, **kw):
         r = self.run_guard(tool, tool_input, **kw)
         self.assertEqual(r.returncode, 2, f"{tool} {tool_input} was let through")
         self.assertIn("refused", r.stderr)
+
+    def assertRefusedForState(self, tool, tool_input, **kw):
+        """Refused because the call reaches angreal's state, not because the
+        guard itself failed."""
+        r = self.run_guard(tool, tool_input, **kw)
+        self.assertEqual(r.returncode, 2, f"{tool} {tool_input} was let through")
+        self.assertIn("refused", r.stderr)
+        self.assertNotIn("the guard failed", r.stderr)
 
     def assertAllowed(self, tool, tool_input, **kw):
         r = self.run_guard(tool, tool_input, **kw)
@@ -78,6 +99,37 @@ class Guard(unittest.TestCase):
         ]:
             with self.subTest(command=command):
                 self.assertRefused("Bash", {"command": command}, cwd=cwd)
+
+    def test_a_bracket_with_a_backwards_range_is_plain_text(self):
+        # A shell leaves a bracket that matches nothing as written, so a
+        # reference like [ABC-809] (C-8 runs backwards) reaches nothing.
+        for python in INTERPRETERS:
+            for command in [
+                'echo "[ABC-809] fix"',
+                'git commit -m "[ABC-809] fix the sign-in page"',
+                "gh pr create --title [ABC-809]",
+                "ls [z-a]",
+                "ls [!z-a]",
+                "ls [^z-a]",
+                "ls [z-abc]",
+                "ls x[z-a-]y",
+            ]:
+                for cwd in (self.project, self.home):
+                    with self.subTest(python=python, command=command, cwd=cwd):
+                        self.assertAllowed("Bash", {"command": command}, cwd=cwd, python=python)
+
+    def test_a_backwards_range_bracket_that_reaches_state_is_refused(self):
+        open(os.path.join(self.transcripts, "x.jsonl"), "w").close()
+        for python in INTERPRETERS:
+            for command in [
+                "cat ~/.local/state/angreal/transcripts/[ABC-809]",
+                "cat ~/.loc[z-aa]l/st*/ang*/tr*/x.jsonl",
+                "cat ~/.l*/s*/a*/t*/[z-ax]*.jsonl",
+                "cat ~/.l*/s*/a*/t*/[!z-ay]*.jsonl",
+                "cat ~/.l*/s*/a*/t*/[^y]*.jsonl",
+            ]:
+                with self.subTest(python=python, command=command):
+                    self.assertRefusedForState("Bash", {"command": command}, python=python)
 
     def test_angreal_commands_that_print_transcripts_are_refused(self):
         for command in [
