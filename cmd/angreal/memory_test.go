@@ -383,9 +383,9 @@ func TestANoteSavedInAResumedSessionNamesTheToolsItsConversationRan(t *testing.T
 	}
 }
 
-// Forgetting says plainly what it cannot reach: a transcript that recorded
-// the note, which resuming sends to the model again.
-func TestForgetSaysAResumedTranscriptStillHoldsTheNote(t *testing.T) {
+// Forgetting says what a resume leaves out, and plainly what it cannot
+// reach: summaries, repeated words, and the files that recorded the note.
+func TestForgetSaysWhatAResumeLeavesOutAndWhatStillHoldsTheNote(t *testing.T) {
 	h := newHome(t)
 	e, err := memory.Open(h.memoryDir()).Add(memory.Entry{Text: "secret word marmalade", Source: memory.SourcePerson})
 	if err != nil {
@@ -395,8 +395,14 @@ func TestForgetSaysAResumedTranscriptStillHoldsTheNote(t *testing.T) {
 	if code != 0 {
 		t.Fatal(msg)
 	}
-	if !strings.Contains(out, "resuming that session sends it to the model again") {
-		t.Errorf("forget output does not say what resume does with the note:\n%s", out)
+	for _, want := range []string{
+		"Resuming a session that saved or recalled it leaves it out and tells the model it was removed",
+		"a summary of turns that held it, and messages that repeat it, are still sent",
+		"The transcript and the audit log on disk still hold its text",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("forget output does not say %q:\n%s", want, out)
+		}
 	}
 }
 
