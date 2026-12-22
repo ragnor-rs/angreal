@@ -47,8 +47,8 @@ The hook reads the call as JSON on stdin and refuses with exit status 2,
 giving its reason on stderr, which Claude Code shows. Anything it cannot read,
 and any failure of its own, is refused too: Claude Code blocks a call only on
 exit status 2, so the hook command is run as `... || exit 2`, which also
-refuses when the interpreter cannot be started. A command too long to check
-before the hook's timeout is refused for the same reason. Standard library only.
+refuses when the interpreter cannot be started. A call that takes too long to
+check before the hook's timeout is refused for the same reason. Standard library only.
 """
 
 import functools
@@ -56,8 +56,8 @@ import glob
 import json
 import os
 import re
+import signal
 import sys
-import time
 
 FILE_TOOLS = ("Read", "Grep", "Glob", "NotebookEdit")
 PATH_KEYS = ("file_path", "path", "notebook_path")
@@ -91,7 +91,7 @@ def within(path, folder):
 # key is all it needs, so the rest of the file is not parsed: settings broken
 # elsewhere still name their log.
 LOG_FILE = re.compile(
-    r"""^[ \t]*(?:log_file|"log_file"|'log_file')[ \t]*=[ \t]*"""
+    r"""^[ \t]*(?i:log_file|"log_file"|'log_file')[ \t]*=[ \t]*"""  # angreal takes keys in any letter case
     r'''(?:"""\n?(?P<basic3>(?:[^"\\]|\\.|"(?!""))*)"""'''
     r"""|'''\n?(?P<literal3>.*?)'''"""
     r'''|"(?P<basic>(?:[^"\\\n]|\\[^\n])*)"'''
@@ -187,6 +187,13 @@ def holds_log(folder):
     return any(within(log, folder) for log in paths) or any(os.path.isfile(os.path.join(folder, e)) for e in endings)
 
 
+# What may stand around a path for the text to name that path and not a longer
+# one: build/tmp/a.log and /tmp/a.log.txt do not name /tmp/a.log. A path may
+# follow a one-letter option directly (-f/tmp/a.log).
+PATH_STARTS = r"(?:(?<![\w.~}/$-])|(?<=\s-\w))"
+PATH_ENDS = r"(?![\w-]|\.\w)"
+
+
 def names_log(text):
     """Whether normalised text spells the audit log's path."""
     if "angreal/audit.jsonl" in text:
@@ -197,7 +204,7 @@ def names_log(text):
         if log.startswith(home.rstrip(os.sep) + os.sep):
             rest = log[len(home.rstrip(os.sep)):]
             spellings += ["~" + rest, "$home" + rest, "${home}" + rest]
-        if any(re.search(re.escape(normalise(s)) + r"(?!\w)", text) for s in spellings):
+        if any(re.search(PATH_STARTS + re.escape(normalise(s)) + PATH_ENDS, text) for s in spellings):
             return True
     return False
 
@@ -384,11 +391,9 @@ def shell_glob(component):
 
 # One word as the shell splits them, quotes and escapes still in it.
 SHELL_WORD = r"(?:\"(?:[^\"\\]|\\.)*\"|'[^']*'|\\.|[^\s;&|()<>\"'\\])+"
-CHANGES_FOLDER = re.compile(r"(?:^|[\s;&|({])(?:cd|pushd)\s+(?:-\S*\s+)*(" + SHELL_WORD + ")", re.DOTALL)
-MAX_FOLDERS = 20
-# Claude Code lets a call through when its hook runs past the timeout, 10
-# seconds in settings-snippet.json, so a command not checked by then is refused.
-MAX_SECONDS = 5
+CHANGES_FOLDER = re.compile(r"(?:^|[\s;&|({\"'`])(?:cd|pushd)\s+(?:-\S*\s+)*(" + SHELL_WORD + ")", re.DOTALL)
+# The command a shell is given as one quoted word: sh -c '...'.
+SHELL_COMMAND = re.compile(r"\b(?:ba|z|da|k)?sh\s+(?:-\S+\s+)*-\w*c\s+(\"(?:[^\"\\]|\\.)*\"|'[^']*')", re.DOTALL)
 MAX_PATH = 4096
 
 
@@ -403,8 +408,6 @@ def folders_entered(command, cwd):
     for m in CHANGES_FOLDER.finditer(mark_quoted(command)):
         for base in list(folders):
             for path in expand_word(unquoted(m.group(1)), base):
-                if len(folders) >= MAX_FOLDERS:
-                    return folders
                 if path not in folders and os.path.isdir(path):
                     folders.append(path)
     return folders
@@ -419,8 +422,8 @@ def shell_paths(command, cwd):
     # A quoted or escaped space is part of its word. The split below ends a
     # word at every space, so such words are added whole.
     words = [w for w in map(unquoted, re.findall(SHELL_WORD, marked)) if re.search(r"\s", w) and len(w) <= MAX_PATH]
-    for word in re.split(r"[\s;&|()<>]+", text):
-        words.append(word)
+    words.extend(re.split(r"[\s;&|()<>]+", text))
+    for word in list(words):
         if "=" in word:
             # The shell does not end a word at =, but a ~ after one is expanded
             # (VAR=~/x, --opt=~/x): check each piece and each tail as well.
@@ -466,11 +469,17 @@ def refusal_for_bash(tool_input, cwd):
     reason = named_in_text(command) or runs_angreal_on_transcripts(command)
     if reason:
         return reason
-    deadline = time.monotonic() + MAX_SECONDS
-    for i, folder in enumerate(folders_entered(command, cwd or os.getcwd())):
+    folders = folders_entered(command, cwd or os.getcwd())
+    for m in SHELL_COMMAND.finditer(command):
+        inner = m.group(1)[1:-1]
+        if m.group(1)[0] == '"':
+            inner = re.sub(r"\\([\"\\$`])", r"\1", inner)
+        for folder in folders:
+            reason = refusal_for_bash({"command": inner}, folder)
+            if reason:
+                return reason
+    for i, folder in enumerate(folders):
         for path in shell_paths(command, folder):
-            if time.monotonic() > deadline:
-                return "it is too long to check in time; split it into shorter commands"
             if i > 0 and not os.path.lexists(path):
                 continue  # most words are no path in a folder entered later
             if is_log(path):
@@ -507,10 +516,11 @@ def refusal_for_file_tool(tool, tool_input, cwd):
         for folder, what in guarded:
             if within(full, folder):
                 return f"its path is inside angreal's {what}"
-            if within(folder, full):
-                return f"it searches a folder that holds angreal's {what}"
+        held = list(dict.fromkeys(what for folder, what in guarded if within(folder, full)))
         if holds_log(full):
-            return "it searches a folder that holds angreal's audit log"
+            held.append("audit log")
+        if held:
+            return "it searches a folder that holds angreal's " + ", ".join(held)
     for key in ("pattern", "glob"):
         value = tool_input.get(key)
         if isinstance(value, str):
@@ -518,6 +528,20 @@ def refusal_for_file_tool(tool, tool_input, cwd):
             if reason:
                 return reason
     return None
+
+
+# Claude Code lets a call through when its hook runs past the timeout, 10
+# seconds in settings-snippet.json, so a call not checked well before that is
+# refused. A timer stops the check wherever it is, a slow glob included.
+MAX_SECONDS = 5
+
+
+class TooLong(Exception):
+    pass
+
+
+def too_long(_signal, _frame):
+    raise TooLong
 
 
 def main():
@@ -529,6 +553,8 @@ def main():
     except (ValueError, AttributeError) as err:
         print(f"angreal-transcript-guard: refused: the hook input could not be read ({err})", file=sys.stderr)
         return 2
+    signal.signal(signal.SIGALRM, too_long)
+    signal.setitimer(signal.ITIMER_REAL, MAX_SECONDS)
     try:
         if tool == "Bash":
             reason = refusal_for_bash(tool_input, cwd)
@@ -536,6 +562,9 @@ def main():
             reason = refusal_for_file_tool(tool, tool_input, cwd)
         else:
             reason = None
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    except TooLong:
+        reason = "it takes too long to check; split it into smaller calls"
     except Exception as err:  # noqa: BLE001 - any failure refuses: Claude Code blocks only on exit 2
         reason = f"the guard failed ({type(err).__name__}: {err})"
     if reason is None:

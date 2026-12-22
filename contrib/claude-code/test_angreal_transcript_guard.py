@@ -4,14 +4,12 @@ process given the call as JSON on stdin.
     python3 -I -m unittest discover -s contrib/claude-code
 """
 
-import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
-import unittest.mock
 
 GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "angreal-transcript-guard.py")
 
@@ -39,7 +37,7 @@ class GuardCase(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_guard(self, tool, tool_input, cwd=None, env=None, raw=None, python=None):
+    def run_guard(self, tool, tool_input, cwd=None, env=None, raw=None, python=None, timeout=None):
         payload = raw if raw is not None else json.dumps(
             {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "cwd": cwd or self.project}
         )
@@ -50,6 +48,7 @@ class GuardCase(unittest.TestCase):
             text=True,
             env=env or self.env,
             check=False,
+            timeout=timeout,
         )
 
     def assertRefused(self, tool, tool_input, **kw):
@@ -189,16 +188,15 @@ class Guard(GuardCase):
         r = subprocess.run(["sh", "-c", "no-such-python-here -I guard.py || exit 2"], capture_output=True, check=False)
         self.assertEqual(r.returncode, 2)
 
-    def test_a_command_that_takes_too_long_to_check_is_refused(self):
-        # Claude Code lets a call through when its hook times out.
-        spec = importlib.util.spec_from_file_location("guard", GUARD)
-        guard = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(guard)
-        call = {"command": "go test ./..."}
-        with unittest.mock.patch.dict(os.environ, self.env, clear=True):
-            self.assertIsNone(guard.refusal_for_bash(call, self.project))
-            guard.MAX_SECONDS = -1
-            self.assertIn("too long to check", guard.refusal_for_bash(call, self.project))
+    def test_a_call_that_takes_too_long_to_check_is_refused(self):
+        # Claude Code lets a call through when its hook times out. Links back
+        # to their own folder make this one glob match ten times as many paths
+        # with each part.
+        for i in range(10):
+            os.symlink(".", os.path.join(self.project, f"l{i}"))
+        r = self.run_guard("Bash", {"command": "ls " + "/".join("*" * 8)}, timeout=9)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("too long to check", r.stderr)
 
     def test_a_command_run_inside_the_state_folder_is_refused(self):
         self.assertRefused("Bash", {"command": "cat *"}, cwd=self.transcripts)
@@ -319,7 +317,8 @@ class AuditLog(GuardCase):
         r = self.run_guard(tool, tool_input, **kw)
         self.assertEqual(r.returncode, 2, f"{tool} {tool_input} was let through")
         self.assertNotIn("the guard failed", r.stderr)
-        self.assertIn("audit log", r.stderr)
+        # Every refusal ends by naming the audit log, so read the reason alone.
+        self.assertIn("audit log", r.stderr.split(". angreal's transcripts, ")[0])
 
     def assertOrdinaryWorkAllowed(self, **kw):
         for tool, tool_input in [
@@ -360,16 +359,6 @@ class AuditLog(GuardCase):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assertRefusedForLog(tool, tool_input)
 
-    def test_the_reason_names_the_log(self):
-        for tool, tool_input in [
-            ("Read", {"file_path": self.log}),
-            ("Bash", {"command": f"cat {self.log}"}),
-            ("Bash", {"command": "cat ~/.l*/s*/an*/au*"}),
-        ]:
-            with self.subTest(tool=tool, tool_input=tool_input):
-                reason = self.run_guard(tool, tool_input).stderr.split(". ")[0]
-                self.assertIn("angreal's audit log", reason)
-
     def test_shell_reads_of_the_log_are_refused(self):
         for program in ("cat", "head -n 5", "tail -f", "jq .", "grep secret", "cp"):
             for path in (
@@ -382,7 +371,8 @@ class AuditLog(GuardCase):
             ):
                 with self.subTest(program=program, path=path):
                     self.assertRefusedForLog("Bash", {"command": f"{program} {path} /tmp/x"})
-        self.assertRefusedForLog("Bash", {"command": "cat audit.jsonl"}, cwd=os.path.dirname(self.log))
+        self.assertRefusedForLog("Bash", {"command": "cat ~/.l*/s*/an*/au*"})
+        self.assertRefusedForState("Bash", {"command": "cat audit.jsonl"}, cwd=os.path.dirname(self.log))
 
     def test_the_log_under_a_custom_state_home_is_refused(self):
         state = os.path.join(self.home, "st")
@@ -416,6 +406,7 @@ class AuditLog(GuardCase):
                 r'log_file = "~/my\u0020logs/\U00000063alls.jsonl"',
                 '"log_file"="""\n~/my logs/calls.jsonl"""',
                 "  'log_file' = '''~/my logs/calls.jsonl'''",
+                'Log_File = "~/my logs/calls.jsonl"',
                 'system_prompt = """\nBe brief.\n"""\nlog_file = "~/my logs/calls.jsonl"\n[limits]\nx = 1',
                 'log_file = "~/my logs/calls.jsonl"\nthis line is not TOML',
             ]:
@@ -435,6 +426,8 @@ class AuditLog(GuardCase):
         self.touch(log)
         self.settings('log_file = "~/my logs/calls.jsonl"')
         os.symlink(folder, os.path.join(self.home, "short"))
+        for i in range(25):
+            os.mkdir(os.path.join(self.home, f"d{i}"))
         for command in [
             "cat ~/'my logs'/calls.jsonl",
             r"cat ~/my\ logs/calls.jsonl",
@@ -450,6 +443,12 @@ class AuditLog(GuardCase):
             r"pushd ~/my\ logs && tail calls.jsonl",
             "cd ~ && cd -P short && cat calls.jsonl",
             f"python3 -c \"print(open('{log}').read())\"",
+            'dd if="../../my logs/calls.jsonl"',
+            f"grep -f'{log}' x",
+            'bash -c "cd ~/short && cat calls.jsonl"',
+            "sh -c 'cat ~/sh*/calls.jsonl'",
+            "cd ~ && bash -lc 'cat short/c*'",
+            "".join(f"cd ~/d{i}; " for i in range(25)) + "cd ~/short && cat calls.jsonl",
         ]:
             with self.subTest(command=command):
                 self.assertRefusedForLog("Bash", {"command": command})
@@ -458,6 +457,13 @@ class AuditLog(GuardCase):
         self.assertAllowed("Bash", {"command": "cat calls.jsonl"})  # another file of that name
         self.assertAllowed("Read", {"file_path": os.path.join(folder, "calls.jsonl.txt")})
         self.assertOrdinaryWorkAllowed()
+
+    def test_a_longer_path_holding_the_logs_is_another_file(self):
+        self.settings('log_file = "/tmp/audit.log"')
+        self.assertRefusedForLog("Bash", {"command": "cat /tmp/audit.log"})
+        for command in ["cat build/tmp/audit.log", "cat ./tmp/audit.log", "cat /tmp/audit.log.txt", "cat /tmp/audit.log-old"]:
+            with self.subTest(command=command):
+                self.assertAllowed("Bash", {"command": command})
 
     def test_a_relative_log_is_matched_by_its_ending(self):
         # The guard cannot know the folder angreal was started in.
