@@ -31,6 +31,12 @@ host:
       mirrors: go mod tidy -diff
     - job: vulnerabilities
       mirrors: govulncheck ./...
+  - workflow: Pull request title
+    triggers:
+    - pull_request(opened, edited, synchronize, reopened, ready_for_review) -> *
+  - workflow: Governed documents
+    mirrors: python3 .mjolnir/documents.py
+    triggers: pull_request -> *
 tracker:
   kind: github-issues
   policy:

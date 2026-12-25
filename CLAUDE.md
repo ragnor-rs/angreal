@@ -103,9 +103,11 @@ internal/transcript/  JSON Lines session transcript: every message and tool deci
 internal/memory/      notes kept across sessions: owner-only JSON Lines store, keyword search
 internal/loop/        the agent loop: permissions, caps, results back to the model
 contrib/claude-code/  the Claude Code hook and settings that keep transcripts, memory and the audit log from Claude Code
+.mjolnir/             generated: the check over the governed documents that CI runs
 ```
 
 - **Transcripts, memory and the audit log are never read from Claude Code.** They hold conversations with the local model and everything it read. Tests write them under temp folders only.
+- **The mjolnir toolkit writes `.mjolnir/` and `.github/workflows/mjolnir-*.yml` from `.claude/mjolnir.yaml`.** Do not edit them: change the configuration and run the toolkit's `install.py install --skills-root <checkout>` again. The same command installs the `commit-msg` hook that takes tool credits out of commit messages; a clone does not carry that hook, so run it once per clone.
 
 ## Decisions
 
