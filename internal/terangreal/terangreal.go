@@ -84,7 +84,7 @@ func Builtins(env Env) []Tool {
 		&ListDir{Roots: env.Readable},
 		&WriteFile{Roots: env.Writable, MaxBytes: env.MaxWriteBytes},
 		&SearchFiles{Roots: env.Readable, MaxOutputBytes: env.MaxOutputBytes},
-		&JQ{Roots: env.Readable, MaxReadBytes: env.MaxReadBytes, MaxOutputBytes: env.MaxOutputBytes},
+		&JQ{Roots: env.Readable, MaxOutputBytes: env.MaxOutputBytes},
 		&WebSearch{URL: env.SearXNGURL, MaxOutputBytes: env.MaxOutputBytes},
 		&FetchURL{MaxBytes: env.MaxFetchBytes},
 	}
