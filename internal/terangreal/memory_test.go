@@ -38,8 +38,8 @@ func TestMemoryToolPermissionsAndNoRemoval(t *testing.T) {
 			t.Errorf("%s offers to forget: only the person removes entries", tool.Spec().Name)
 		}
 	}
-	if !names["remember"] || !names["recall"] || len(names) != 9 {
-		t.Errorf("builtins with memory = %v, want the seven tools plus remember and recall only", names)
+	if !names["remember"] || !names["recall"] || len(names) != 10 {
+		t.Errorf("builtins with memory = %v, want the eight tools plus remember and recall only", names)
 	}
 	for _, tool := range Builtins(Env{}) {
 		if n := tool.Spec().Name; n == "remember" || n == "recall" {

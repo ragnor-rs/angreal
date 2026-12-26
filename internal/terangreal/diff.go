@@ -2,16 +2,23 @@ package terangreal
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
 // diffContext is how many unchanged lines a hunk shows around a change.
 const diffContext = 3
 
-// maxDiffCells bounds the table the line matcher builds. Past it, the changed
-// middle of the two texts is shown as wholly removed and wholly added: still a
-// true account of the change, only not the shortest one.
+// maxDiffCells bounds the table the line matcher builds. Past it, a search for
+// at most maxDiffEdits changed lines is tried, and where that finds nothing the
+// changed middle of the two texts is shown as wholly removed and wholly added:
+// still a true account of the change, only not the shortest one.
 const maxDiffCells = 1 << 22
+
+const (
+	maxDiffEdits = 4000
+	maxDiffSteps = 1 << 27
+)
 
 type diffOp struct {
 	kind byte // ' ', '-' or '+'
@@ -22,9 +29,13 @@ type diffOp struct {
 // given header names. Each line keeps its own ending, so a last line with no
 // newline is marked as such rather than shown as if it had one.
 func unifiedDiff(oldName, newName, oldText, newText string) string {
-	ops := diffLines(splitLines(oldText), splitLines(newText))
+	return renderDiff(oldName, newName, diffLines(splitLines(oldText), splitLines(newText)))
+}
+
+func renderDiff(oldName, newName string, ops []diffOp) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "--- %s\n+++ %s\n", oldName, newName)
+	oldLine, newLine := 1, 1
 	for start := 0; start < len(ops); {
 		// Find the next change; a hunk runs until two changes are separated by
 		// more unchanged lines than the context on both sides would show.
@@ -45,24 +56,17 @@ func unifiedDiff(oldName, newName, oldText, newText string) string {
 		}
 		from := max(first-diffContext, start)
 		to := min(end+diffContext, len(ops))
-		writeHunk(&b, ops, from, to)
+		skippedOld, skippedNew := countSides(ops[start:from])
+		oldLine, newLine = oldLine+skippedOld, newLine+skippedNew
+		shownOld, shownNew := writeHunk(&b, ops[from:to], oldLine, newLine)
+		oldLine, newLine = oldLine+shownOld, newLine+shownNew
 		start = to
 	}
 	return b.String()
 }
 
-func writeHunk(b *strings.Builder, ops []diffOp, from, to int) {
-	oldLine, newLine := 1, 1
-	for _, op := range ops[:from] {
-		if op.kind != '+' {
-			oldLine++
-		}
-		if op.kind != '-' {
-			newLine++
-		}
-	}
-	var oldLen, newLen int
-	for _, op := range ops[from:to] {
+func countSides(ops []diffOp) (oldLen, newLen int) {
+	for _, op := range ops {
 		if op.kind != '+' {
 			oldLen++
 		}
@@ -70,6 +74,11 @@ func writeHunk(b *strings.Builder, ops []diffOp, from, to int) {
 			newLen++
 		}
 	}
+	return oldLen, newLen
+}
+
+func writeHunk(b *strings.Builder, ops []diffOp, oldLine, newLine int) (oldLen, newLen int) {
+	oldLen, newLen = countSides(ops)
 	// An empty side is numbered by the line before it, as diff -u does.
 	if oldLen == 0 {
 		oldLine--
@@ -78,13 +87,14 @@ func writeHunk(b *strings.Builder, ops []diffOp, from, to int) {
 		newLine--
 	}
 	fmt.Fprintf(b, "@@ -%d,%d +%d,%d @@\n", oldLine, oldLen, newLine, newLen)
-	for _, op := range ops[from:to] {
+	for _, op := range ops {
 		b.WriteByte(op.kind)
 		b.WriteString(op.line)
 		if !strings.HasSuffix(op.line, "\n") {
 			b.WriteString("\n\\ No newline at end of file\n")
 		}
 	}
+	return oldLen, newLen
 }
 
 // splitLines splits s into lines, each keeping its newline; a last line with
@@ -123,8 +133,14 @@ func diffLines(a, b []string) []diffOp {
 }
 
 func matchMiddle(a, b []string) []diffOp {
+	tooManyCells := len(a)*len(b) > maxDiffCells
+	if tooManyCells {
+		if ops, ok := shortestEdit(a, b); ok {
+			return ops
+		}
+	}
 	ops := make([]diffOp, 0, len(a)+len(b))
-	if len(a) == 0 || len(b) == 0 || len(a)*len(b) > maxDiffCells {
+	if len(a) == 0 || len(b) == 0 || tooManyCells {
 		for _, l := range a {
 			ops = append(ops, diffOp{'-', l})
 		}
@@ -166,5 +182,66 @@ func matchMiddle(a, b []string) []diffOp {
 	for ; j < len(b); j++ {
 		ops = append(ops, diffOp{'+', b[j]})
 	}
+	return ops
+}
+
+func shortestEdit(a, b []string) ([]diffOp, bool) {
+	limit := min(maxDiffEdits, len(a)+len(b))
+	furthest := make([]int, 2*limit+3)
+	centre := limit + 1
+	var trace [][]int
+	steps := 0
+	for d := 0; d <= limit && steps <= maxDiffSteps; d++ {
+		row := make([]int, d+1)
+		for k := -d; k <= d; k += 2 {
+			x := furthest[centre+k-1] + 1
+			if k == -d || (k != d && furthest[centre+k-1] < furthest[centre+k+1]) {
+				x = furthest[centre+k+1]
+			}
+			for x < len(a) && x-k < len(b) && a[x] == b[x-k] {
+				x++
+				steps++
+			}
+			steps++
+			furthest[centre+k] = x
+			row[(k+d)/2] = x
+			if x >= len(a) && x-k >= len(b) {
+				return walkBack(a, b, append(trace, row)), true
+			}
+		}
+		trace = append(trace, row)
+	}
+	return nil, false
+}
+
+func walkBack(a, b []string, trace [][]int) []diffOp {
+	ops := make([]diffOp, 0, len(a)+len(trace))
+	x, y := len(a), len(b)
+	for d := len(trace) - 1; d > 0; d-- {
+		reached := func(k int) int { return trace[d-1][(k+d-1)/2] }
+		k := x - y
+		added := k == -d || (k != d && reached(k-1) < reached(k+1))
+		prevK := k - 1
+		if added {
+			prevK = k + 1
+		}
+		prevX := reached(prevK)
+		prevY := prevX - prevK
+		for x > prevX && y > prevY {
+			x, y = x-1, y-1
+			ops = append(ops, diffOp{' ', a[x]})
+		}
+		if added {
+			ops = append(ops, diffOp{'+', b[prevY]})
+		} else {
+			ops = append(ops, diffOp{'-', a[prevX]})
+		}
+		x, y = prevX, prevY
+	}
+	for x > 0 {
+		x--
+		ops = append(ops, diffOp{' ', a[x]})
+	}
+	slices.Reverse(ops)
 	return ops
 }

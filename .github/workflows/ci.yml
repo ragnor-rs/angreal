@@ -25,8 +25,12 @@ jobs:
           version: v2.16
 
   test:
-    name: Test
-    runs-on: ubuntu-latest
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -34,9 +38,13 @@ jobs:
           go-version-file: go.mod
       - name: Install ripgrep (the search_files tests need it)
         run: |
-          sudo apt-get update && sudo apt-get install -y ripgrep
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install ripgrep
+          else
+            sudo apt-get update && sudo apt-get install -y ripgrep
+          fi
           rg --version
-      - name: jq is installed (the jq tool's tests need it)
+      - name: jq is installed (the jq_read and jq_edit tests need it)
         run: jq --version
       - name: Module files are tidy
         run: go mod tidy -diff

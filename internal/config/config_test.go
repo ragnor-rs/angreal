@@ -44,8 +44,11 @@ func TestNoFileMeansBuiltInDefaults(t *testing.T) {
 	if from != "" {
 		t.Errorf("read from %q, want the defaults", from)
 	}
-	if strings.Join(s.Tools.Enabled, ",") != "read_file,list_dir,search_files,jq" {
+	if strings.Join(s.Tools.Enabled, ",") != "read_file,list_dir,search_files,jq_read" {
 		t.Errorf("default tools = %v", s.Tools.Enabled)
+	}
+	if !strings.Contains(s.SystemPrompt, "read parts of JSON files with jq filters") || strings.Contains(s.SystemPrompt, "edit") {
+		t.Errorf("default prompt = %q, want it to offer reading JSON files and no editing", s.SystemPrompt)
 	}
 	if len(s.Paths.Readable) != 1 || s.Paths.Readable[0] != "/work" {
 		t.Errorf("default readable = %v, want only the startup directory", s.Paths.Readable)
@@ -252,7 +255,7 @@ func TestPartialFileKeepsTheOtherDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(s.Tools.Enabled, ",") != "read_file,list_dir,search_files,jq" {
+	if strings.Join(s.Tools.Enabled, ",") != "read_file,list_dir,search_files,jq_read" {
 		t.Errorf("enabled = %v, want the default tools kept", s.Tools.Enabled)
 	}
 	if len(s.Paths.Readable) != 1 || s.Paths.Readable[0] != "/work" {
@@ -600,5 +603,20 @@ func TestMemorySettingsThatAreRefused(t *testing.T) {
 				t.Errorf("Load = %v, want an error naming %s", err, c.want)
 			}
 		})
+	}
+}
+
+func TestTheOldNameOfJQReadStopsAngrealAndNamesTheNewOne(t *testing.T) {
+	for body, key := range map[string]string{
+		"[tools]\nenabled = [\"read_file\", \"jq\"]":       "tools.enabled",
+		"[tools.permissions]\njq = \"confirm\"":            "tools.permissions",
+		"[tools.permissions]\njq = \"deny\"\nx = \"auto\"": "tools.permissions",
+	} {
+		env, path := testEnv(t)
+		writeSettings(t, path, body)
+		_, _, err := Load(env)
+		if err == nil || !strings.Contains(err.Error(), key+" names jq") || !strings.Contains(err.Error(), "jq_read") {
+			t.Errorf("%q: err = %v, want one naming %s and jq_read", body, err, key)
+		}
 	}
 }

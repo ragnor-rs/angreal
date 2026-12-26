@@ -34,8 +34,8 @@ func TestJQReadsAFileOverMaxReadBytesUnderTheDefaultSettings(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		if n == 1 {
 			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"tool_calls":[`+
-				`{"index":0,"id":"c1","function":{"name":"jq","arguments":"{\"path\":\"big.json\",\"filter\":\"length\"}"}},`+
-				`{"index":1,"id":"c2","function":{"name":"jq","arguments":"{\"path\":\"big.json\",\"filter\":\".\"}"}}]}}]}`+"\n\n")
+				`{"index":0,"id":"c1","function":{"name":"jq_read","arguments":"{\"path\":\"big.json\",\"filter\":\"length\"}"}},`+
+				`{"index":1,"id":"c2","function":{"name":"jq_read","arguments":"{\"path\":\"big.json\",\"filter\":\".\"}"}}]}}]}`+"\n\n")
 		} else {
 			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"done"}}]}`+"\n\n")
 		}

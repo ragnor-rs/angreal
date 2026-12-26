@@ -3,16 +3,11 @@ package terangreal
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"math"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -69,13 +64,6 @@ func (t *WriteFile) takeShown(raw json.RawMessage) (targetState, bool) {
 	return s, ok
 }
 
-// unprintableInPath reports a character the terminal would escape or that
-// could start a line or reorder text where the path is printed.
-func unprintableInPath(r rune) bool {
-	return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
-		r == 0x2028 || r == 0x2029 || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
-}
-
 // Spec implements Tool.
 func (t *WriteFile) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
@@ -100,8 +88,7 @@ func (t *WriteFile) DefaultPermission() Permission { return Confirm }
 // writePlan is what a call would do, worked out without changing anything.
 type writePlan struct {
 	path    string // as the model gave it, cleaned
-	root    *os.Root
-	rel     string
+	target  target
 	content string
 	exists  bool
 	old     string
@@ -131,30 +118,18 @@ func (t *WriteFile) plan(raw json.RawMessage) (*writePlan, error) {
 	if strings.IndexByte(*args.Content, 0) >= 0 {
 		return nil, refuse(errors.New("the content contains a NUL byte; write_file writes text only"))
 	}
-	// The path is printed in the prompt's header lines, so a character that
-	// could start a line or reorder text there is refused outright rather than
-	// left to the escaping: no path a model sends may stand in for a diff line.
-	if strings.IndexFunc(args.Path, unprintableInPath) >= 0 {
-		return nil, refuse(fmt.Errorf("the path %q contains a control or formatting character", args.Path))
-	}
-	if strings.HasSuffix(args.Path, "/") || strings.HasSuffix(args.Path, string(filepath.Separator)) {
-		return nil, refuse(fmt.Errorf("%s names a directory, not a file", args.Path))
-	}
-	root, rel, err := t.Roots.resolve(args.Path)
+	tgt, err := openTarget(t.Roots, args.Path)
 	if err != nil {
-		return nil, refuse(err)
-	}
-	if rel == "." {
-		return nil, refuse(fmt.Errorf("%s names a directory, not a file", args.Path))
+		return nil, err
 	}
 	// The prompt names the path cleaned, which is the file that is written.
-	p := &writePlan{path: filepath.Clean(args.Path), root: root, rel: rel, content: *args.Content, mode: 0o666}
+	p := &writePlan{path: filepath.Clean(args.Path), target: tgt, content: *args.Content, mode: 0o666}
 
 	// Parent directories: each is followed through os.Root, so one that is a
 	// symlink leading out of the root is refused, and the first missing one is
 	// where creation starts.
 	var prefix string
-	for _, part := range strings.Split(filepath.Dir(rel), string(filepath.Separator)) {
+	for _, part := range strings.Split(filepath.Dir(tgt.rel), string(filepath.Separator)) {
 		if part == "." {
 			break
 		}
@@ -163,7 +138,7 @@ func (t *WriteFile) plan(raw json.RawMessage) (*writePlan, error) {
 			p.mkdirs = append(p.mkdirs, prefix)
 			continue
 		}
-		info, err := root.Stat(prefix)
+		info, err := tgt.root.Stat(prefix)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			p.mkdirs = append(p.mkdirs, prefix)
@@ -177,45 +152,17 @@ func (t *WriteFile) plan(raw json.RawMessage) (*writePlan, error) {
 		return p, nil // nothing beneath a missing directory exists
 	}
 
-	info, err := root.Lstat(rel)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	data, mode, err := tgt.read(t.MaxBytes, "that can be shown in a diff")
+	if errors.Is(err, fs.ErrNotExist) {
 		return p, nil
-	case err != nil:
-		return nil, refuse(err)
-	case info.Mode()&fs.ModeSymlink != 0:
-		return nil, refuse(fmt.Errorf("%s is a symlink; write_file does not write through links", args.Path))
-	case info.IsDir():
-		return nil, refuse(fmt.Errorf("%s is a directory; write_file never replaces one", args.Path))
-	case !info.Mode().IsRegular():
-		return nil, refuse(fmt.Errorf("%s is not a regular file", args.Path))
-	case info.Mode().Perm()&0o200 == 0:
-		// Renaming over it would succeed where writing to it would not, and
-		// the copy would come back read-only, hiding that it changed.
-		return nil, refuse(fmt.Errorf("%s is read-only", args.Path))
-	case info.Size() > t.MaxBytes:
-		return nil, refuse(fmt.Errorf("%s is %d bytes, more than the %d that can be shown in a diff", args.Path, info.Size(), t.MaxBytes))
 	}
-	f, err := root.Open(rel)
 	if err != nil {
-		return nil, refuse(err)
-	}
-	defer func() { _ = f.Close() }()
-	limit := t.MaxBytes
-	if limit < math.MaxInt64 {
-		limit++ // one byte past the cap shows the file grew past it since the stat
-	}
-	data, err := io.ReadAll(io.LimitReader(f, limit))
-	if err != nil {
-		return nil, refuse(err)
-	}
-	if int64(len(data)) > t.MaxBytes {
-		return nil, refuse(fmt.Errorf("%s is more than the %d bytes that can be shown in a diff", args.Path, t.MaxBytes))
+		return nil, err
 	}
 	if bytes.IndexByte(data, 0) >= 0 {
 		return nil, refuse(fmt.Errorf("%s looks like a binary file", args.Path))
 	}
-	p.exists, p.old, p.mode = true, string(data), info.Mode().Perm()
+	p.exists, p.old, p.mode = true, string(data), mode
 	return p, nil
 }
 
@@ -253,13 +200,6 @@ func (t *WriteFile) Preview(_ context.Context, raw json.RawMessage) (string, err
 	return strings.TrimSuffix(b.String(), "\n"), nil
 }
 
-// writeContent writes the new content to the temporary file. It is a variable
-// so a test can make a write fail partway.
-var writeContent = func(w io.Writer, s string) error {
-	_, err := io.WriteString(w, s)
-	return err
-}
-
 // Run implements Tool.
 func (t *WriteFile) Run(_ context.Context, raw json.RawMessage) (string, error) {
 	p, err := t.plan(raw)
@@ -269,38 +209,12 @@ func (t *WriteFile) Run(_ context.Context, raw json.RawMessage) (string, error) 
 	if seen, ok := t.takeShown(raw); ok && seen != p.state() {
 		return "", refuse(fmt.Errorf("%s changed after the diff was shown; nothing was written", p.path))
 	}
-	dir := filepath.Dir(p.rel)
 	if len(p.mkdirs) > 0 {
-		if err := p.root.MkdirAll(dir, 0o777); err != nil {
+		if err := p.target.root.MkdirAll(filepath.Dir(p.target.rel), 0o777); err != nil {
 			return "", err
 		}
 	}
-	var suffix [8]byte
-	_, _ = rand.Read(suffix[:]) // crypto/rand.Read never fails
-	// A fixed-length name, so a target whose own name is near the length limit
-	// can still be written.
-	tmp := filepath.Join(dir, ".angreal-"+hex.EncodeToString(suffix[:]))
-	f, err := p.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, p.mode)
-	if err != nil {
-		return "", err
-	}
-	// From here on, a failure removes the temporary file this call created,
-	// and only that: the target is untouched until the rename.
-	err = writeContent(f, p.content)
-	if err == nil && p.exists {
-		err = f.Chmod(p.mode) // keep the replaced file's mode whatever the umask
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = p.root.Rename(tmp, p.rel)
-	}
-	if err != nil {
-		_ = p.root.Remove(tmp)
+	if err := p.target.replace(p.content, p.mode, p.exists); err != nil {
 		return "", err
 	}
 	verb := "created"
