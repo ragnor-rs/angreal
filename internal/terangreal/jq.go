@@ -19,6 +19,8 @@ import (
 // DefaultJQTimeout bounds one jq run.
 const DefaultJQTimeout = 10 * time.Second
 
+const jqMaxInputBytes = 64 << 20
+
 // jqMaxStderrBytes bounds how much of jq's error output is kept for a message.
 const jqMaxStderrBytes = 4 << 10
 
@@ -41,8 +43,6 @@ var ErrJQDirective = errors.New("the filter may not start with a comment or a mo
 // would otherwise reach any directory on the machine, whatever -L says.
 type JQ struct {
 	Roots *Roots
-	// MaxReadBytes refuses a larger file rather than handing it to jq.
-	MaxReadBytes int64
 	// MaxOutputBytes caps the result, notice included; jq is stopped once its
 	// output passes it.
 	MaxOutputBytes int
@@ -128,10 +128,7 @@ func (t *JQ) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 		return "", err
 	}
 
-	timeout := t.Timeout
-	if timeout <= 0 {
-		timeout = DefaultJQTimeout
-	}
+	timeout := t.timeout()
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -173,24 +170,31 @@ func (t *JQ) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	return stdout.buf.String(), nil
 }
 
+func (t *JQ) timeout() time.Duration {
+	if t.Timeout <= 0 {
+		return DefaultJQTimeout
+	}
+	return t.Timeout
+}
+
 // readInput reads the named file through the roots, refusing one over the
-// read cap rather than handing jq a cut, and so invalid, document.
+// 64 MB ceiling rather than handing jq a cut, and so invalid, document.
 func (t *JQ) readInput(name string) ([]byte, error) {
 	f, info, err := t.Roots.openRegular(name)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	tooBig := fmt.Errorf("%s is %d bytes, over the %d-byte read cap, so jq was not run on it", name, info.Size(), t.MaxReadBytes)
-	if info.Size() > t.MaxReadBytes {
+	tooBig := fmt.Errorf("%s is over %d MB, the largest file jq is run on, so jq was not run on it", name, jqMaxInputBytes>>20)
+	if info.Size() > jqMaxInputBytes {
 		return nil, tooBig
 	}
-	// Read one byte past the cap, in case the file grew since the stat.
-	data, err := io.ReadAll(io.LimitReader(f, t.MaxReadBytes+1))
+	// Read one byte past the ceiling, in case the file grew since the stat.
+	data, err := io.ReadAll(io.LimitReader(f, jqMaxInputBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(data)) > t.MaxReadBytes {
+	if len(data) > jqMaxInputBytes {
 		return nil, tooBig
 	}
 	return data, nil

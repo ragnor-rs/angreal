@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +33,7 @@ func jqSandbox(t *testing.T) (root, secret string) {
 
 func newJQ(t *testing.T, root string) *JQ {
 	t.Helper()
-	return &JQ{Roots: openRoots(t, root), MaxReadBytes: 1 << 20, MaxOutputBytes: 32 << 10}
+	return &JQ{Roots: openRoots(t, root), MaxOutputBytes: 32 << 10}
 }
 
 func runJQ(t *testing.T, tool *JQ, path, filter string) (string, error) {
@@ -246,17 +247,20 @@ func TestJQStopsAFilterThatNeverEnds(t *testing.T) {
 	tool := newJQ(t, root)
 	tool.Timeout = 500 * time.Millisecond
 
-	start := time.Now()
-	got, err := runJQ(t, tool, "data.json", "repeat(.) | empty")
-	if err == nil || !strings.Contains(err.Error(), "time limit") {
-		t.Fatalf("a filter that never ends = %q, %v", got, err)
-	}
-	if took := time.Since(start); took > 5*time.Second {
-		t.Fatalf("stopping it took %s", took)
+	write(t, filepath.Join(root, "large.json"), strings.Repeat("{\"n\":1}\n", 200_000))
+	for _, path := range []string{"data.json", "large.json"} {
+		start := time.Now()
+		got, err := runJQ(t, tool, path, "repeat(.) | empty")
+		if err == nil || !strings.Contains(err.Error(), "time limit") {
+			t.Fatalf("%s: a filter that never ends = %q, %v", path, got, err)
+		}
+		if took := time.Since(start); took > 5*time.Second {
+			t.Fatalf("%s: stopping it took %s", path, took)
+		}
 	}
 
 	// The session carries on: the next call runs normally.
-	got, err = runJQ(t, tool, "data.json", ".name")
+	got, err := runJQ(t, tool, "data.json", ".name")
 	if err != nil || strings.TrimSpace(got) != `"inside"` {
 		t.Fatalf("the call after a timeout = %q, %v", got, err)
 	}
@@ -285,23 +289,59 @@ func TestJQCutsOutputAtTheCap(t *testing.T) {
 	}
 }
 
-func TestJQRefusesAFileOverTheReadCap(t *testing.T) {
+func TestJQRefusesAFileOver64MB(t *testing.T) {
 	root, _ := jqSandbox(t)
+	big := filepath.Join(root, "big.json")
+	write(t, big, "")
+	if err := os.Truncate(big, 64<<20+1); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	marker := filepath.Join(outside, "ran")
+	fake := filepath.Join(outside, "fake-jq")
+	write(t, fake, "#!/bin/sh\ntouch '"+marker+"'\n")
+	if err := os.Chmod(fake, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	tool := newJQ(t, root)
-	big := `{"pad":"` + strings.Repeat("x", 100) + `"}`
-	write(t, filepath.Join(root, "big.json"), big)
+	tool.Binary = fake
 
-	tool.MaxReadBytes = int64(len(big)) - 1
-	got, err := runJQ(t, tool, "big.json", ".pad | length")
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got, err := runJQ(t, tool, "big.json", "length")
+	runtime.ReadMemStats(&after)
 	if err == nil {
-		t.Fatalf("a file over the read cap = %q, want a refusal", got)
+		t.Fatalf("a file one byte over 64 MB = %q, want a refusal", got)
+	}
+	if !strings.Contains(err.Error(), "64 MB") || strings.Contains(err.Error(), "max_read_bytes") {
+		t.Errorf("the refusal is %q, want it to give 64 MB and not name max_read_bytes", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("jq was run on a file over 64 MB")
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n >= 1<<20 {
+		t.Errorf("refusing the file allocated %d bytes, so it was loaded", n)
 	}
 
-	tool.MaxReadBytes = int64(len(big))
-	got, err = runJQ(t, tool, "big.json", ".pad | length")
-	if err != nil || strings.TrimSpace(got) != "100" {
-		t.Fatalf("a file exactly at the read cap = %q, %v", got, err)
+	if err := os.Truncate(big, 64<<20); err != nil {
+		t.Fatal(err)
 	}
+	data, err := tool.readInput("big.json")
+	if err != nil || len(data) != 64<<20 {
+		t.Errorf("a file of exactly 64 MB = %d bytes, %v; want it read whole", len(data), err)
+	}
+}
+
+func TestJQDefaultTimeLimitIsTenSeconds(t *testing.T) {
+	for _, tool := range Builtins(Env{}) {
+		if jq, ok := tool.(*JQ); ok {
+			if got := jq.timeout(); got != 10*time.Second {
+				t.Fatalf("the time limit is %s, want 10s", got)
+			}
+			return
+		}
+	}
+	t.Fatal("jq is not among the built-in tools")
 }
 
 func TestJQReportsItsOwnErrors(t *testing.T) {

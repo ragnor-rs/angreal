@@ -33,10 +33,10 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   [jq](https://jqlang.org) filter on one JSON file. angreal opens the file itself and hands it
   to jq on standard input, so jq opens no file by name; jq sees none of angreal's environment variables, a
   filter that starts with a comment or a `module`, `import` or `include` directive is refused, a
-  file over `max_read_bytes` is refused rather than cut, and jq is stopped after 10 seconds or once
-  its output passes `max_tool_output_bytes`. Nothing limits the memory jq takes within those 10
-  seconds, so a filter such as `[range(1e9)]` can briefly use gigabytes. Arguments a server sends
-  as strings (as `mlx_lm.server` does) are converted to the integer, number or boolean type the
+  file over 64 MB is refused rather than cut (`max_read_bytes` does not apply to jq), and jq is
+  stopped after 10 seconds or once its output passes `max_tool_output_bytes`. Nothing limits the
+  memory jq takes within those 10 seconds, so a filter such as `[range(1e9)]` can briefly use
+  gigabytes. Arguments a server sends as strings (as `mlx_lm.server` does) are converted to the integer, number or boolean type the
   tool declares before you are asked, the tool runs and the call is logged; a value that is not
   of that type is refused and the model told which argument was wrong.
 - Searches the web with `web_search`, off by default, through a [SearXNG](https://docs.searxng.org/)
@@ -162,7 +162,7 @@ max_steps = 20                 # model round trips per turn
 max_tool_calls_per_turn = 8
 max_tool_output_bytes = 32768  # at least 256; longer results are cut, and the model is told
                                # (search_files stops ripgrep and jq is stopped once their output passes this)
-max_read_bytes = 262144        # longer files are cut, and the model is told (jq refuses them)
+max_read_bytes = 262144        # read_file cuts longer files, and the model is told
 max_write_bytes = 262144       # write_file refuses longer content, and longer files to replace
 max_fetch_bytes = 2097152      # fetch_url reads no more of a page than this, and the model is told
 token_budget = 32768           # conversation size past which you are warned and offered compaction
