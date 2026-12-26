@@ -24,16 +24,17 @@ could alone. angreal does the same for a local model: it gives it controlled acc
   `max_tokens` is reported as cut off, and any tool call in it is not run.
 - Shows the model's Markdown answers as formatted text on a terminal, line by line as they
   stream (see [How answers are shown](#how-answers-are-shown)).
-- Lets the model call tools. Today: `read_file`, `list_dir`, `search_files`, `jq`,
+- Lets the model call tools. Today: `read_file`, `list_dir`, `search_files`, `jq_read`,
   `write_file` (see [Letting the model write files](#letting-the-model-write-files)),
+  `jq_edit` (see [Letting the model edit JSON files](#letting-the-model-edit-json-files)),
   `web_search` (see [Web search](#web-search)) and `fetch_url` (off unless you enable it; see below).
   `search_files` searches file contents or file names with [ripgrep](https://github.com/BurntSushi/ripgrep). It skips hidden
   files, git-ignored files and symbolic links, refuses a path that goes through a symbolic link,
-  ignores any ripgrep config file, and stops a search after 10 seconds. `jq` runs a
+  ignores any ripgrep config file, and stops a search after 10 seconds. `jq_read` runs a
   [jq](https://jqlang.org) filter on one JSON file. angreal opens the file itself and hands it
   to jq on standard input, so jq opens no file by name; jq sees none of angreal's environment variables, a
   filter that starts with a comment or a `module`, `import` or `include` directive is refused, a
-  file over 64 MB is refused rather than cut (`max_read_bytes` does not apply to jq), and jq is
+  file over 64 MB is refused rather than cut (`max_read_bytes` does not apply to `jq_read`), and jq is
   stopped after 10 seconds or once its output passes `max_tool_output_bytes`. Nothing limits the
   memory jq takes within those 10 seconds, so a filter such as `[range(1e9)]` can briefly use
   gigabytes. Arguments a server sends as strings (as `mlx_lm.server` does) are converted to the integer, number or boolean type the
@@ -77,8 +78,8 @@ could alone. angreal does the same for a local model: it gives it controlled acc
 - [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) on your `PATH`, for `search_files`
   (`brew install ripgrep`, or your system's package). Without it the tool tells the model it is
   not available; the tests need it and fail without it.
-- [jq](https://jqlang.org) on your `PATH`, for the `jq` tool (`brew install jq`, or your
-  system's package). Without it the tool tells the model it is not available; the tests need it
+- [jq](https://jqlang.org) on your `PATH`, for the `jq_read` and `jq_edit` tools (`brew install jq`, or your
+  system's package). Without it the tools tell the model it is not available; the tests need it
   and fail without it.
 - For `web_search` only: a SearXNG instance that serves JSON results (see [Web search](#web-search)).
 - A running model server with an OpenAI-compatible API and a model that supports tool calling.
@@ -110,7 +111,7 @@ angreal memory forget ID # remove one remembered note
 ```
 
 With no settings file, angreal runs on built-in defaults: the local `mlx_lm.server` and whatever
-model it has loaded, `read_file`, `list_dir`, `search_files` and `jq` only, **read access to the folder you start it
+model it has loaded, `read_file`, `list_dir`, `search_files` and `jq_read` only, **read access to the folder you start it
 in**, and nothing writable.
 
 > ⚠️ Don't start angreal from your home folder with the defaults: the model could then read
@@ -121,7 +122,8 @@ in**, and nothing writable.
 angreal reads one file, `angreal/settings.toml` in your config folder:
 `$XDG_CONFIG_HOME/angreal/settings.toml`, or `~/.config/angreal/settings.toml` when
 `XDG_CONFIG_HOME` is not set (on macOS too). Every key is optional; anything you leave out keeps its
-default. Unknown or misspelled keys stop angreal at start rather than being ignored. The example
+default. Unknown or misspelled keys stop angreal at start rather than being ignored. So does the tool
+name `jq`, which is now `jq_read`: change it under `[tools]` and `[tools.permissions]`. The example
 below shows every key with its default.
 
 ```toml
@@ -154,7 +156,8 @@ top_k = 20                         # 0 leaves it to the server
 # Folders the model may read. Relative paths are taken from the folder angreal
 # is started in; ~ is your home folder. Listing paths here replaces the default.
 readable = ["."]
-# Folders write_file may create or replace files in. None by default.
+# Folders write_file may create or replace files in, and jq_edit may change
+# files in. None by default.
 writable = []
 
 [limits]
@@ -164,6 +167,7 @@ max_tool_output_bytes = 32768  # at least 256; longer results are cut, and the m
                                # (search_files stops ripgrep and jq is stopped once their output passes this)
 max_read_bytes = 262144        # read_file cuts longer files, and the model is told
 max_write_bytes = 262144       # write_file refuses longer content, and longer files to replace
+                               # (jq_edit has a fixed limit of 8 MB instead)
 max_fetch_bytes = 2097152      # fetch_url reads no more of a page than this, and the model is told
 token_budget = 32768           # conversation size past which you are warned and offered compaction
 
@@ -187,7 +191,7 @@ max_recall_bytes = 4096        # most remembered text one recall returns, in who
 # url = "http://127.0.0.1:8888"
 
 [tools]
-enabled = ["read_file", "list_dir", "search_files", "jq"]   # add "web_search" to search the web, "fetch_url" to read pages
+enabled = ["read_file", "list_dir", "search_files", "jq_read"]   # add "web_search" to search the web, "fetch_url" to read pages
 
 [tools.permissions]
 # Override a tool's default permission: "auto", "confirm" or "deny".
@@ -263,7 +267,7 @@ To turn it on, grant a folder and enable the tool:
 writable = ["~/notes/drafts"]
 
 [tools]
-enabled = ["read_file", "list_dir", "search_files", "jq", "write_file"]
+enabled = ["read_file", "list_dir", "search_files", "jq_read", "write_file"]
 ```
 
 - **You are asked before every write.** angreal shows a diff of the change: the whole content as
@@ -292,6 +296,48 @@ enabled = ["read_file", "list_dir", "search_files", "jq", "write_file"]
 Every write is in the audit log with its decision: `confirmed`, `declined`, `auto`, or `refused`.
 `refused` means the write failed one of the checks above. Usually you were not asked at all. If you
 were asked, the target changed between the diff and your answer, and nothing was written.
+
+## Letting the model edit JSON files
+
+`jq_edit` changes part of an existing JSON file inside `paths.writable`. The model sends only the
+path and a [jq](https://jqlang.org) filter, such as `.title = "New title"` or `del(.labels[2])`;
+angreal runs the filter and writes the result, so the model never retypes the file. It is off by
+default. To turn it on, grant a folder and enable the tool:
+
+```toml
+[paths]
+writable = ["~/notes/data"]
+
+[tools]
+enabled = ["read_file", "list_dir", "search_files", "jq_read", "jq_edit"]
+```
+
+- **You are asked before every edit.** One call changes one file and asks once, with a diff, as for
+  `write_file`. Only `y` or `yes` lets it go ahead, and what the diff showed is what is written, even
+  for a filter that uses `now`. If the file changes between the diff and your yes, the edit is
+  refused. Edits run without asking only with `jq_edit = "auto"` under `[tools.permissions]`.
+- **Only existing files inside the writable folders.** The path rules are those of `write_file`,
+  except that a file that does not exist is refused and nothing is created. The file is replaced in
+  one step, so an edit that fails partway leaves the original as it was.
+- **The filter must return the whole changed document.** A filter that fails, returns no value or
+  several, or returns another type than the file holds (as `.title` on an object does) is refused.
+  So is a filter that changes nothing.
+- **The layout is kept.** A file on one line, or with one value to a line indented by 2 spaces, 4
+  spaces or a tab, keeps its layout, and lines the filter did not change keep every byte. For a
+  one-line file the diff shows both versions indented and says that the file stays on one line. A
+  file in any other layout is refused: short arrays kept on one line in an indented file, say, or
+  CRLF line ends.
+- **What it refuses to edit.** A file that is not valid JSON or not UTF-8, one that holds more than
+  one JSON value, and one where an object has the same key twice, because jq would drop one of them.
+- **Limits.** The file and the result may be at most 8 MB each, whatever `limits.max_write_bytes`
+  says. A change that removes and adds more than 4000 lines is refused as too large to show, with
+  `"auto"` too. jq is stopped after 10 seconds.
+- **The filter reaches nothing else.** As with `jq_read`, jq opens no other file and sees none of
+  angreal's environment variables, and a filter that starts with a comment or a `module`, `import`
+  or `include` directive is refused.
+
+Every edit is in the audit log with its path, its filter and its decision, as for `write_file`.
+`refused` also covers a jq that is missing or was stopped.
 
 ## Web search
 

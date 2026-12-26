@@ -38,7 +38,8 @@ user ⇄ angreal (loop) ⇄ model backend (OpenAI-compatible API: mlx_lm.server)
 | `read_file` | Read a text file (size-capped) | auto, within readable roots |
 | `list_dir` | List a directory | auto, within readable roots |
 | `search_files` | Content/file search via `rg` | auto, within readable roots |
-| `jq` | Run `jq` filter on a JSON file (exec, no shell) | auto, within readable roots |
+| `jq_read` | Run `jq` filter on a JSON file and return the result (exec, no shell) | auto, within readable roots |
+| `jq_edit` | Change an existing JSON file (up to 8 MB) with a `jq` filter, keeping its layout; show diff first | **confirm**, within writable roots only |
 | `write_file` | Create/overwrite a file; show diff first | **confirm**, within writable roots only |
 | `web_search` | Query a search provider | auto (configurable) |
 | `fetch_url` | Fetch a page, convert to text (size-capped) | auto (configurable) |

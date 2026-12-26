@@ -33,7 +33,7 @@ const jqCutNotice = "\n[cut short: the output is longer than fits; jq was stoppe
 var ErrJQDirective = errors.New("the filter may not start with a comment or a module, import or include directive, " +
 	"since those can load files other than the one named")
 
-// JQ runs a jq filter on one JSON file inside the readable roots.
+// JQRead runs a jq filter on one JSON file inside the readable roots.
 //
 // jq never opens a path itself. The file is opened here through os.Root and
 // handed to jq on standard input, so ".." and symlinks are stopped exactly as
@@ -41,7 +41,7 @@ var ErrJQDirective = errors.New("the filter may not start with a comment or a mo
 // and a module search path that are all one empty temporary directory, and a
 // filter that starts with a directive is refused: a directive's "search" key
 // would otherwise reach any directory on the machine, whatever -L says.
-type JQ struct {
+type JQRead struct {
 	Roots *Roots
 	// MaxOutputBytes caps the result, notice included; jq is stopped once its
 	// output passes it.
@@ -53,9 +53,9 @@ type JQ struct {
 }
 
 // Spec implements Tool.
-func (t *JQ) Spec() llm.ToolSpec {
+func (t *JQRead) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
-		Name: "jq",
+		Name: "jq_read",
 		Description: "Run a jq filter on a JSON file and return what it outputs, one compact JSON value per " +
 			"line, to get only the part of a file you need. input and inputs read the file's later values. " +
 			"The filter may not start with a comment or a module, import or include directive.",
@@ -72,97 +72,29 @@ func (t *JQ) Spec() llm.ToolSpec {
 }
 
 // DefaultPermission implements Tool.
-func (t *JQ) DefaultPermission() Permission { return Auto }
+func (t *JQRead) DefaultPermission() Permission { return Auto }
 
 // Run implements Tool.
-func (t *JQ) Run(ctx context.Context, raw json.RawMessage) (string, error) {
-	var args struct {
-		Path   string `json:"path"`
-		Filter string `json:"filter"`
-	}
-	if err := decodeArgs(raw, &args); err != nil {
-		return "", err
-	}
-	if err := requireString("path", args.Path); err != nil {
-		return "", err
-	}
-	if err := requireString("filter", args.Filter); err != nil {
-		return "", err
-	}
-	if startsWithDirective(args.Filter) {
-		return "", ErrJQDirective
-	}
-
-	bin := t.Binary
-	if bin == "" {
-		bin = "jq"
-	}
-	path, err := exec.LookPath(bin)
-	if err != nil {
-		return "", fmt.Errorf("jq (%s) is not available: %w", bin, err)
-	}
-
-	data, err := t.readInput(args.Path)
+func (t *JQRead) Run(ctx context.Context, raw json.RawMessage) (string, error) {
+	path, filter, err := decodeJQArgs(raw)
 	if err != nil {
 		return "", err
 	}
-
-	// An empty directory is jq's HOME, so no ~/.jq is sourced (jq loads it
-	// through a search key of its own, which -L does not confine), its
-	// working directory and its module search path, which confines what
-	// modulemeta can look up by name: modulemeta is a builtin, not a
-	// directive, so the check above never sees it. The filter is written
-	// beside that directory and read with -f, so no model text is an
-	// argument at all; "--" before the program is refused by jq before 1.7.1.
-	work, err := os.MkdirTemp("", "angreal-jq-")
+	bin, err := lookJQ(t.Binary)
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = os.RemoveAll(work) }()
-	empty := filepath.Join(work, "empty")
-	program := filepath.Join(work, "filter.jq")
-	if err := os.Mkdir(empty, 0o700); err != nil {
+	data, err := t.readInput(path)
+	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(program, []byte(args.Filter), 0o600); err != nil {
-		return "", err
-	}
-
-	timeout := t.timeout()
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	stdout := &capWriter{max: max(t.MaxOutputBytes-len(jqCutNotice), 0), full: cancel}
-	// jq writes its error last, after any debug or stderr output the filter
-	// made, so the end of what it wrote is kept.
-	stderr := &tailBuffer{max: jqMaxStderrBytes}
-	// -c keeps each value on one line, so more fit in the cap.
-	cmd := exec.CommandContext(runCtx, path, "-c", "-L", empty, "-f", program) //nolint:gosec // an argument list with no shell and no model text: the filter is read from a file angreal wrote
-	cmd.Env = []string{"HOME=" + empty}
-	cmd.Dir = empty
-	cmd.Stdin = bytes.NewReader(data)
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	cmd.WaitDelay = time.Second
-	runErr := cmd.Run()
-
-	switch {
-	case stdout.over:
+	stdout := &capWriter{max: max(t.MaxOutputBytes-len(jqCutNotice), 0)}
+	err = runFilter(ctx, jqRun{bin: bin, timeout: t.Timeout, filter: filter, data: data, stdout: stdout, stopAtCap: true})
+	if stdout.over {
 		return string(trimToRune(stdout.buf.Bytes())) + jqCutNotice, nil
-	case ctx.Err() != nil:
-		return "", ctx.Err()
-	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
-		return "", fmt.Errorf("jq was stopped after the %s time limit; simplify the filter", timeout)
 	}
-	if runErr != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(runErr, &exitErr) {
-			return "", fmt.Errorf("running jq: %w", runErr)
-		}
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = fmt.Sprintf("exit status %d and no error output", exitErr.ExitCode())
-		}
-		return "", fmt.Errorf("jq failed: %s", msg)
+	if err != nil {
+		return "", err
 	}
 	if stdout.buf.Len() == 0 {
 		return "(no output: the filter produced no values)", nil
@@ -170,16 +102,117 @@ func (t *JQ) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	return stdout.buf.String(), nil
 }
 
-func (t *JQ) timeout() time.Duration {
-	if t.Timeout <= 0 {
+func decodeJQArgs(raw json.RawMessage) (path, filter string, err error) {
+	var args struct {
+		Path   string `json:"path"`
+		Filter string `json:"filter"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return "", "", err
+	}
+	if err := requireString("path", args.Path); err != nil {
+		return "", "", err
+	}
+	if err := requireString("filter", args.Filter); err != nil {
+		return "", "", err
+	}
+	if startsWithDirective(args.Filter) {
+		return "", "", ErrJQDirective
+	}
+	return args.Path, args.Filter, nil
+}
+
+func lookJQ(bin string) (string, error) {
+	if bin == "" {
+		bin = "jq"
+	}
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return "", fmt.Errorf("jq (%s) is not available: %w", bin, err)
+	}
+	return path, nil
+}
+
+func jqTimeout(d time.Duration) time.Duration {
+	if d <= 0 {
 		return DefaultJQTimeout
 	}
-	return t.Timeout
+	return d
+}
+
+type jqRun struct {
+	bin       string
+	timeout   time.Duration
+	filter    string
+	data      []byte
+	stdout    *capWriter
+	stopAtCap bool
+}
+
+func runFilter(ctx context.Context, r jqRun) error {
+	// An empty directory is jq's HOME, so no ~/.jq is sourced (jq loads it
+	// through a search key of its own, which -L does not confine), its
+	// working directory and its module search path, which confines what
+	// modulemeta can look up by name: modulemeta is a builtin, not a
+	// directive, so decodeJQArgs never sees it. The filter is written
+	// beside that directory and read with -f, so no model text is an
+	// argument at all; "--" before the program is refused by jq before 1.7.1.
+	work, err := os.MkdirTemp("", "angreal-jq-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(work) }()
+	empty := filepath.Join(work, "empty")
+	program := filepath.Join(work, "filter.jq")
+	if err := os.Mkdir(empty, 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(program, []byte(r.filter), 0o600); err != nil {
+		return err
+	}
+
+	timeout := jqTimeout(r.timeout)
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if r.stopAtCap {
+		r.stdout.full = cancel
+	}
+
+	// jq writes its error last, after any debug or stderr output the filter
+	// made, so the end of what it wrote is kept.
+	stderr := &tailBuffer{max: jqMaxStderrBytes}
+	// -c keeps each value on one line, so more fit in the cap.
+	cmd := exec.CommandContext(runCtx, r.bin, "-c", "-L", empty, "-f", program) //nolint:gosec // an argument list with no shell and no model text: the filter is read from a file angreal wrote
+	cmd.Env = []string{"HOME=" + empty}
+	cmd.Dir = empty
+	cmd.Stdin = bytes.NewReader(r.data)
+	cmd.Stdout, cmd.Stderr = r.stdout, stderr
+	cmd.WaitDelay = time.Second
+	runErr := cmd.Run()
+
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+		return fmt.Errorf("jq was stopped after the %s time limit; simplify the filter", timeout)
+	}
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(runErr, &exitErr) {
+			return fmt.Errorf("running jq: %w", runErr)
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = fmt.Sprintf("exit status %d and no error output", exitErr.ExitCode())
+		}
+		return fmt.Errorf("jq failed: %s", msg)
+	}
+	return nil
 }
 
 // readInput reads the named file through the roots, refusing one over the
 // 64 MB ceiling rather than handing jq a cut, and so invalid, document.
-func (t *JQ) readInput(name string) ([]byte, error) {
+func (t *JQRead) readInput(name string) ([]byte, error) {
 	f, info, err := t.Roots.openRegular(name)
 	if err != nil {
 		return nil, err

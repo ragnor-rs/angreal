@@ -31,12 +31,12 @@ func jqSandbox(t *testing.T) (root, secret string) {
 	return root, secret
 }
 
-func newJQ(t *testing.T, root string) *JQ {
+func newJQ(t *testing.T, root string) *JQRead {
 	t.Helper()
-	return &JQ{Roots: openRoots(t, root), MaxOutputBytes: 32 << 10}
+	return &JQRead{Roots: openRoots(t, root), MaxOutputBytes: 32 << 10}
 }
 
-func runJQ(t *testing.T, tool *JQ, path, filter string) (string, error) {
+func runJQ(t *testing.T, tool *JQRead, path, filter string) (string, error) {
 	t.Helper()
 	return tool.Run(t.Context(), args(t, map[string]any{"path": path, "filter": filter}))
 }
@@ -334,14 +334,14 @@ func TestJQRefusesAFileOver64MB(t *testing.T) {
 
 func TestJQDefaultTimeLimitIsTenSeconds(t *testing.T) {
 	for _, tool := range Builtins(Env{}) {
-		if jq, ok := tool.(*JQ); ok {
-			if got := jq.timeout(); got != 10*time.Second {
+		if jq, ok := tool.(*JQRead); ok {
+			if got := jqTimeout(jq.Timeout); got != 10*time.Second {
 				t.Fatalf("the time limit is %s, want 10s", got)
 			}
 			return
 		}
 	}
-	t.Fatal("jq is not among the built-in tools")
+	t.Fatal("jq_read is not among the built-in tools")
 }
 
 func TestJQReportsItsOwnErrors(t *testing.T) {
