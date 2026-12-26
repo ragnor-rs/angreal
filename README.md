@@ -164,7 +164,7 @@ writable = []
 max_steps = 20                 # model round trips per turn
 max_tool_calls_per_turn = 8
 max_tool_output_bytes = 32768  # at least 256; longer results are cut, and the model is told
-                               # (search_files stops ripgrep and jq is stopped once their output passes this)
+                               # (search_files stops ripgrep and jq_read stops jq once their output passes this)
 max_read_bytes = 262144        # read_file cuts longer files, and the model is told
 max_write_bytes = 262144       # write_file refuses longer content, and longer files to replace
                                # (jq_edit has a fixed limit of 8 MB instead)
@@ -329,9 +329,16 @@ enabled = ["read_file", "list_dir", "search_files", "jq_read", "jq_edit"]
   CRLF line ends.
 - **What it refuses to edit.** A file that is not valid JSON or not UTF-8, one that holds more than
   one JSON value, and one where an object has the same key twice, because jq would drop one of them.
+  Also one with half of a surrogate pair in a string, which jq cannot keep, and one with different
+  numbers that jq reads as the same one, because the edit could change the wrong one.
 - **Limits.** The file and the result may be at most 8 MB each, whatever `limits.max_write_bytes`
   says. A change that removes and adds more than 4000 lines is refused as too large to show, with
-  `"auto"` too. jq is stopped after 10 seconds.
+  `"auto"` too, and so is one that changes many places among very many repeated lines. jq is stopped
+  after 10 seconds.
+- **A file the model may not read stays unread.** Where a writable file is not also inside
+  `paths.readable`, jq's own error is not passed to the model, because a filter can put the file's
+  content in it. The model still learns whether each edit was made or why it was refused, so it can
+  find out a little about such a file by trying filters.
 - **The filter reaches nothing else.** As with `jq_read`, jq opens no other file and sees none of
   angreal's environment variables, and a filter that starts with a comment or a `module`, `import`
   or `include` directive is refused.

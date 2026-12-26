@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -36,6 +38,9 @@ func readJSONText(data []byte) (jsonText, error) {
 	}
 	if err := checkOneJSONValue(data); err != nil {
 		return jsonText{}, err
+	}
+	if hasLoneSurrogate(data) {
+		return jsonText{}, errors.New("a string in the file holds half of a surrogate pair (such as \\ud800), which jq cannot keep")
 	}
 	body := bytes.TrimRight(data, " \t\r\n")
 	compact, err := compactJSON(body)
@@ -70,6 +75,96 @@ func checkOneJSONValue(data []byte) error {
 		return fmt.Errorf("the file is not valid JSON: %w", err)
 	}
 	return nil
+}
+
+func hasLoneSurrogate(text []byte) bool {
+	for i := 0; i < len(text); i++ {
+		if text[i] != '\\' {
+			continue
+		}
+		r := escapedUnit(text[i:])
+		if !utf16.IsSurrogate(r) {
+			i++
+			continue
+		}
+		if utf16.DecodeRune(r, escapedUnit(text[i+6:])) == utf8.RuneError {
+			return true
+		}
+		i += 11
+	}
+	return false
+}
+
+func escapedUnit(text []byte) rune {
+	if len(text) < 6 || text[0] != '\\' || text[1] != 'u' {
+		return -1
+	}
+	unit, err := strconv.ParseUint(string(text[2:6]), 16, 16)
+	if err != nil {
+		return -1
+	}
+	return rune(unit)
+}
+
+func numbersConfused(original, respelled []string) bool {
+	changed := map[string]string{}
+	for i, line := range respelled {
+		if line == original[i] {
+			continue
+		}
+		was, is := numberOn(original[i]), numberOn(line)
+		if was == "" || exactNumber(was) == exactNumber(is) {
+			continue
+		}
+		key := strings.TrimSuffix(line, ",")
+		if other, ok := changed[key]; ok && other != exactNumber(was) {
+			return true
+		}
+		changed[key] = exactNumber(was)
+	}
+	if len(changed) == 0 {
+		return false
+	}
+	for i, line := range respelled {
+		was, ok := changed[strings.TrimSuffix(line, ",")]
+		if ok && exactNumber(numberOn(original[i])) != was {
+			return true
+		}
+	}
+	return false
+}
+
+func numberOn(line string) string {
+	value := strings.TrimSuffix(line, ",")
+	value = value[strings.LastIndexAny(value, " \t")+1:]
+	if value == "" || (value[0] != '-' && (value[0] < '0' || value[0] > '9')) || strings.HasSuffix(value, `"`) {
+		return ""
+	}
+	return value
+}
+
+func exactNumber(number string) string {
+	digits, exponent, _ := strings.Cut(strings.ToLower(number), "e")
+	digits, negative := strings.CutPrefix(digits, "-")
+	whole, fraction, _ := strings.Cut(digits, ".")
+	digits = strings.TrimLeft(whole+fraction, "0")
+	sign := ""
+	if negative {
+		sign = "-"
+	}
+	if digits == "" {
+		return sign + "0"
+	}
+	power := 0
+	if exponent != "" {
+		var err error
+		if power, err = strconv.Atoi(exponent); err != nil {
+			return number
+		}
+	}
+	significant := strings.TrimRight(digits, "0")
+	power += len(digits) - len(significant) - len(fraction)
+	return sign + significant + "e" + strconv.Itoa(power)
 }
 
 func layoutOf(body, compact []byte) (jsonLayout, error) {

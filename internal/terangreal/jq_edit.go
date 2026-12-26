@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -23,9 +24,10 @@ const (
 var jqEditLimitMeans = fmt.Sprintf("(%d MB) jq_edit can edit", jqEditMaxBytes>>20)
 
 type JQEdit struct {
-	Roots   *Roots
-	Binary  string
-	Timeout time.Duration
+	Roots    *Roots
+	Readable *Roots
+	Binary   string
+	Timeout  time.Duration
 
 	mu      sync.Mutex
 	pending *jqEditPlan
@@ -98,7 +100,7 @@ func (t *JQEdit) Run(ctx context.Context, raw json.RawMessage) (string, error) {
 	if err := p.target.replace(p.after, mode, true); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("edited %s (%d bytes)", p.path, len(p.after)), nil
+	return "edited " + p.path, nil
 }
 
 func (t *JQEdit) takePending(raw json.RawMessage) *jqEditPlan {
@@ -147,11 +149,11 @@ func (t *JQEdit) work(ctx context.Context, p *jqEditPlan, filter string) error {
 	if err != nil {
 		return err
 	}
-	respelled, err := t.filterToOneValue(ctx, bin, ".", p.before)
+	respelled, err := t.filterToOneValue(ctx, bin, ".", p)
 	if err != nil {
 		return err
 	}
-	result, err := t.filterToOneValue(ctx, bin, filter, p.before)
+	result, err := t.filterToOneValue(ctx, bin, filter, p)
 	if err != nil {
 		return err
 	}
@@ -165,6 +167,9 @@ func (t *JQEdit) work(ctx context.Context, p *jqEditPlan, filter string) error {
 	}
 	if len(respelledLines) != len(original.lines) {
 		return errors.New("an object in the file has the same key twice, and jq would drop one of them")
+	}
+	if numbersConfused(original.lines, respelledLines) {
+		return errors.New("it holds different numbers that jq reads as the same one, so an edit could change the wrong one")
 	}
 	resultLines, err := original.layout.linesOf(result)
 	if err != nil {
@@ -185,7 +190,8 @@ func (t *JQEdit) work(ctx context.Context, p *jqEditPlan, filter string) error {
 		return errors.New("the filter changes nothing in it")
 	}
 	if changed > maxDiffEdits {
-		return fmt.Errorf("the change is too large to show: it removes and adds more than %d lines; narrow the filter", maxDiffEdits)
+		return fmt.Errorf("the change is too large to show: it removes and adds more than %d lines, or changes so many places "+
+			"among repeated lines that they cannot be matched up; narrow the filter", maxDiffEdits)
 	}
 
 	text, err := original.layout.join(after)
@@ -194,30 +200,57 @@ func (t *JQEdit) work(ctx context.Context, p *jqEditPlan, filter string) error {
 	}
 	p.after = text + original.trailing
 	if len(p.after) > jqEditMaxBytes {
-		return fmt.Errorf("the result would be %d bytes, more than the %d %s", len(p.after), jqEditMaxBytes, jqEditLimitMeans)
+		return fmt.Errorf("the result would be more than the %d bytes %s", jqEditMaxBytes, jqEditLimitMeans)
 	}
 	p.oneLine = original.layout.oneLine
 	p.diff = renderDiff(p.path, p.path, endLines(ops, p.oneLine || strings.Contains(original.trailing, "\n")))
 	return nil
 }
 
-func (t *JQEdit) filterToOneValue(ctx context.Context, bin, filter string, data []byte) ([]byte, error) {
+func (t *JQEdit) filterToOneValue(ctx context.Context, bin, filter string, p *jqEditPlan) ([]byte, error) {
 	stdout := &capWriter{max: jqEditMaxOutputBytes}
-	if err := runFilter(ctx, jqRun{bin: bin, timeout: t.Timeout, filter: filter, data: data, stdout: stdout}); err != nil {
-		return nil, err
+	if err := runFilter(ctx, jqRun{bin: bin, timeout: t.Timeout, filter: filter, data: p.before, stdout: stdout}); err != nil {
+		return nil, t.withoutFileContent(ctx, bin, filter, p, err)
 	}
 	if stdout.over {
 		return nil, fmt.Errorf("jq returned more than %d MB", jqEditMaxOutputBytes>>20)
 	}
 	out := stdout.buf.Bytes()
-	switch n := bytes.Count(out, []byte("\n")); n {
+	switch bytes.Count(out, []byte("\n")) {
 	case 0:
 		return nil, errors.New("the filter returned no value; it must return the whole changed document")
 	case 1:
 		return bytes.TrimSuffix(out, []byte("\n")), nil
 	default:
-		return nil, fmt.Errorf("the filter returned %d values; it must return one, the whole changed document", n)
+		return nil, errors.New("the filter returned more than one value; it must return one, the whole changed document")
 	}
+}
+
+func (t *JQEdit) withoutFileContent(ctx context.Context, bin, filter string, p *jqEditPlan, failure error) error {
+	if !errors.Is(failure, errJQFailed) || t.mayRead(p) {
+		return failure
+	}
+	onNull := runFilter(ctx, jqRun{bin: bin, timeout: t.Timeout, filter: filter, data: []byte("null"), stdout: &capWriter{}})
+	if errors.Is(onNull, errJQFailed) {
+		return fmt.Errorf("%w (this is the filter's error on null: the file is not in a readable folder, so its own error is not shown)", onNull)
+	}
+	return errors.New("jq failed, and its error is not shown because the file is not in a readable folder")
+}
+
+func (t *JQEdit) mayRead(p *jqEditPlan) bool {
+	for _, d := range t.Roots.dirs {
+		if d.root != p.target.root {
+			continue
+		}
+		f, _, err := t.Readable.openRegular(filepath.Join(d.real, p.target.rel))
+		if err != nil {
+			return false
+		}
+		defer func() { _ = f.Close() }()
+		data, err := io.ReadAll(io.LimitReader(f, jqEditMaxBytes+1))
+		return err == nil && bytes.Equal(data, p.before)
+	}
+	return false
 }
 
 func jsonType(value []byte) string {

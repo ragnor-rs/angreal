@@ -30,7 +30,7 @@ func jqEditSandbox(t *testing.T) (tool *JQEdit, out, secret string) {
 	write(t, filepath.Join(out, "issue.json"), issueJSON)
 	write(t, filepath.Join(readable, "readable.json"), issueJSON)
 	write(t, filepath.Join(secret, "key.json"), `{"secret":"TOP SECRET JSON"}`)
-	return &JQEdit{Roots: openRoots(t, out)}, out, secret
+	return &JQEdit{Roots: openRoots(t, out), Readable: openRoots(t, readable)}, out, secret
 }
 
 func editArgs(t *testing.T, path, filter string) json.RawMessage {
@@ -162,7 +162,7 @@ func TestJQEditLeavesTheFileWhereTheFilterOrTheFileIsWrong(t *testing.T) {
 		{"issue.json", `error("custom failure")`, "custom failure"},
 		{"issue.json", `., error("custom failure")`, "custom failure"},
 		{"issue.json", "empty", "no value"},
-		{"issue.json", "., .", "returned 2 values"},
+		{"issue.json", "., .", "more than one value"},
 		{"issue.json", ".", "changes nothing"},
 		{"issue.json", ".title", "returned a string where the file holds an object"},
 		{"issue.json", ".titel", "returned null where the file holds an object"},
@@ -180,6 +180,127 @@ func TestJQEditLeavesTheFileWhereTheFilterOrTheFileIsWrong(t *testing.T) {
 		}
 	}
 	sameTree(t, "refused edits", before, snapshot(t, out))
+}
+
+func TestJQEditKeepsAnUnreadableFileFromTheModel(t *testing.T) {
+	readable, writable := t.TempDir(), t.TempDir()
+	const text = `{"secret":"WRITABLE ONLY","n":7}`
+	write(t, filepath.Join(writable, "w.json"), text)
+	write(t, filepath.Join(readable, "w.json"), `{"secret":"another file"}`)
+	tool := &JQEdit{Roots: openRoots(t, writable), Readable: openRoots(t, readable)}
+	for filter, why := range map[string]string{
+		"error(tojson)":                "not in a readable folder",
+		".secret | tonumber":           "not in a readable folder",
+		"(tojson | stderr) | error":    "not in a readable folder",
+		".n as $n | [range($n)] | .[]": "more than one value",
+		`error("custom failure")`:      "custom failure",
+		".[":                           "compile error",
+	} {
+		msg := refusedEdit(t, tool, "w.json", filter)
+		if !strings.Contains(msg, why) || strings.Contains(msg, "WRITABLE") || strings.Contains(msg, "7 values") {
+			t.Errorf("%s: %q, want %q and nothing of the file", filter, msg, why)
+		}
+	}
+	a := editArgs(t, "w.json", `.pad = "xxxxxxx"`)
+	if got, err := tool.Run(t.Context(), a); err != nil || got != "edited w.json" {
+		t.Errorf("run = %q, %v; want the path alone", got, err)
+	}
+
+	write(t, filepath.Join(writable, "w.json"), text)
+	tool.Readable = openRoots(t, writable)
+	if msg := refusedEdit(t, tool, "w.json", "error(tojson)"); !strings.Contains(msg, "WRITABLE ONLY") {
+		t.Errorf("a readable file's error is withheld: %s", msg)
+	}
+}
+
+func TestJQEditRefusesValuesJQCannotTellApart(t *testing.T) {
+	tool, out, _ := jqEditSandbox(t)
+	path := filepath.Join(out, "f.json")
+	for _, c := range []struct{ first, second, why string }{
+		{`"\udc00"`, `"\udc01"`, "surrogate"},
+		{`"\ud800"`, `"x"`, "surrogate"},
+		{`"\ud800\ud800\udc00"`, `"x"`, "surrogate"},
+		{"1.7976931348623157e+308", "-0", ""},
+		{"1e1000", "10e999", ""},
+		{`"\ud83d\ude00"`, `"\\ud800"`, ""},
+		{"1.0", "1", ""},
+	} {
+		text := "[\n  " + c.first + ",\n  " + c.second + "\n]\n"
+		write(t, path, text)
+		if c.why != "" {
+			if msg := refusedEdit(t, tool, "f.json", "del(.[1])"); !strings.Contains(msg, c.why) {
+				t.Errorf("%s, %s: %s", c.first, c.second, msg)
+			}
+			if got := readBack(t, path); got != text {
+				t.Errorf("%s, %s: the file changed to %q", c.first, c.second, got)
+			}
+			continue
+		}
+		confirmEdit(t, tool, "f.json", ". + [5]")
+		if got := readBack(t, path); got != strings.Replace(text, "\n]", ",\n  5\n]", 1) {
+			t.Errorf("%s, %s: file = %q", c.first, c.second, got)
+		}
+	}
+
+	for _, c := range [][2]string{
+		{"1e1000", "2e1000"},
+		{"2e1000", "1.7976931348623157e+308"},
+		{"12345678901234567890", "12345678901234567891"},
+		{"0.1234567890123456789", "0.1234567890123456788"},
+	} {
+		text := "[\n  " + c[0] + ",\n  " + c[1] + "\n]\n"
+		write(t, path, text)
+		_, err := tool.Run(t.Context(), editArgs(t, "f.json", "del(.[1])"))
+		got := readBack(t, path)
+		if err == nil && got != "[\n  "+c[0]+"\n]\n" {
+			t.Errorf("%v: the wrong number was removed: %q", c, got)
+		}
+		if err != nil && (got != text || !strings.Contains(err.Error(), "different numbers")) {
+			t.Errorf("%v: file = %q, err = %v", c, got, err)
+		}
+	}
+}
+
+func TestNumbersConfusedByJQAreFound(t *testing.T) {
+	for _, c := range []struct {
+		name                string
+		original, respelled []string
+		want                bool
+	}{
+		{"both respelled", []string{"[", "  1e1000,", "  2e1000", "]"}, []string{"[", "  1.7e+308,", "  1.7e+308", "]"}, true},
+		{"one is what jq prints", []string{"[", "  1.7e+308,", "  2e1000", "]"}, []string{"[", "  1.7e+308,", "  1.7e+308", "]"}, true},
+		{"under a key", []string{`  "id": 12345678901234567890,`, `  "id": 12345678901234567891`}, []string{`  "id": 12345678901234567000,`, `  "id": 12345678901234567000`}, true},
+		{"under other keys", []string{`  "a": 12345678901234567890,`, `  "b": 12345678901234567891`}, []string{`  "a": 12345678901234567000,`, `  "b": 12345678901234567000`}, false},
+		{"one value, two spellings", []string{"  1e1000,", "  10e999"}, []string{"  1.7e+308,", "  1.7e+308"}, false},
+		{"only the spelling differs", []string{"  1.0,", "  1"}, []string{"  1,", "  1"}, false},
+		{"a respelled string", []string{`  "\u00e9 5",`, `  "é 5"`}, []string{`  "é 5",`, `  "é 5"`}, false},
+	} {
+		if got := numbersConfused(c.original, c.respelled); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestExactNumberComparesValuesNotSpelling(t *testing.T) {
+	for _, same := range [][]string{
+		{"1", "1.0", "1e0", "10e-1", "0.1E+1", "100e-2"},
+		{"0", "0.000", "0e7"},
+		{"-1.50", "-15e-1"},
+		{"1000", "1e3", "1E+3"},
+	} {
+		for _, n := range same {
+			if exactNumber(n) != exactNumber(same[0]) {
+				t.Errorf("%s and %s read as different: %s, %s", n, same[0], exactNumber(n), exactNumber(same[0]))
+			}
+		}
+	}
+	seen := map[string]string{}
+	for _, n := range []string{"1", "-1", "10", "0.1", "0", "-0", "1e1000", "2e1000", "1e99999999999999999999", "1e99999999999999999998"} {
+		if other, ok := seen[exactNumber(n)]; ok {
+			t.Errorf("%s and %s read as the same", n, other)
+		}
+		seen[exactNumber(n)] = n
+	}
 }
 
 func TestJQEditFilterReachesNothingButTheNamedFile(t *testing.T) {
@@ -543,7 +664,7 @@ func TestJQEditOnALongFileShowsOnlyTheChangedPlaces(t *testing.T) {
 
 	before := snapshot(t, out)
 	for _, filter := range []string{"map_values(. + 1)", "with_entries(select(.value > 5000))"} {
-		if msg := refusedEdit(t, tool, "two.json", `.f1 = 1 | .f59998 = 1 | `+filter); !strings.Contains(msg, "too large to show") {
+		if msg := refusedEdit(t, tool, "two.json", `.f1 = 1 | .f59998 = 1 | `+filter); !strings.Contains(msg, "too large to show") || !strings.Contains(msg, "repeated lines") {
 			t.Errorf("%s: %s", filter, msg)
 		}
 	}

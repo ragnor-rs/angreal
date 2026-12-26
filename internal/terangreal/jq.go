@@ -140,6 +140,8 @@ func jqTimeout(d time.Duration) time.Duration {
 	return d
 }
 
+var errJQFailed = errors.New("jq failed")
+
 type jqRun struct {
 	bin       string
 	timeout   time.Duration
@@ -205,7 +207,7 @@ func runFilter(ctx context.Context, r jqRun) error {
 		if msg == "" {
 			msg = fmt.Sprintf("exit status %d and no error output", exitErr.ExitCode())
 		}
-		return fmt.Errorf("jq failed: %s", msg)
+		return fmt.Errorf("%w: %s", errJQFailed, msg)
 	}
 	return nil
 }
