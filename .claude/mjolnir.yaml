@@ -19,7 +19,6 @@ host:
   - workflow: CI
     triggers:
     - pull_request -> *
-    - push -> main
     jobs:
     - job: lint
       mirrors: golangci-lint run
